@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redblade"
+version = "0.1.0"
+description = "Autonomous Cybersecurity Assessment Pipeline"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Andre Ortiz", email = "aortiz@redblade.dev"},
+]
+keywords = ["cybersecurity", "security", "assessment", "pentest", "sast", "osint"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+dependencies = [
+    "click>=8.1",
+    "rich>=13.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "jinja2>=3.1",
+    "python-dotenv>=1.0",
+    "pydantic>=2.0",
+    "httpx>=0.27",
+    "dnspython>=2.6",
+    "python-whois>=0.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+llm = [
+    "anthropic>=0.52",
+]
+docker = [
+    "docker>=7.0",
+]
+browser = [
+    "playwright>=1.44",
+]
+all = [
+    "anthropic>=0.52",
+    "docker>=7.0",
+    "playwright>=1.44",
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+redblade = "redblade.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/aortiz29/redblade"
+Repository = "https://github.com/aortiz29/redblade"
+Issues = "https://github.com/aortiz29/redblade/issues"
+
+[tool.setuptools.packages.find]
+include = ["redblade*"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
