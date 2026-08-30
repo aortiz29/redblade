@@ -144,7 +144,11 @@ LLM_MODEL_STRONG = os.getenv("REDBLADE_LLM_MODEL_STRONG", "claude-opus-4-8")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 
 # LLM Mode: "auto" (API if key available, else manual), "api" (force API), "manual" (always export)
-LLM_MODE = os.getenv("REDBLADE_LLM_MODE", "auto")
+LLM_MODE = os.getenv("REDBLADE_LLM_MODE", "hybrid")
+
+# Local model (Ollama / LM Studio) — used by LLM mode "local"
+LOCAL_MODEL_URL = os.getenv("REDBLADE_LOCAL_MODEL_URL", "http://localhost:11434/v1")
+LOCAL_MODEL_NAME = os.getenv("REDBLADE_LOCAL_MODEL_NAME", "qwen2.5-coder:32b")
 
 # Kali MCP
 KALI_MCP_HOST = os.getenv("KALI_MCP_HOST", "")
@@ -162,3 +166,10 @@ ACCEPTED_RISKS_FILE = os.getenv("REDBLADE_ACCEPTED_RISKS", "")
 
 # Impact discipline (always on, can't disable)
 IMPACT_DISCIPLINE = True
+
+# Strix integration (optional third-party pentest tool — install on Kali, enable here)
+USE_STRIX = os.getenv("REDBLADE_USE_STRIX", "false").lower() == "true"
+STRIX_PATH = os.getenv("REDBLADE_STRIX_PATH", "/opt/strix/strix")
+
+# GitHub token (optional — enables auto-fix PR creation via --autofix)
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")

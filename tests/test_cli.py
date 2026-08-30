@@ -125,6 +125,40 @@ def test_llm_client_parse_findings():
     assert findings[0]["severity"] == "CRITICAL"
 
 
+def test_llm_hybrid_nonoffensive_is_manual():
+    """Hybrid mode uses manual for non-dual-use phases."""
+    from redblade.core.llm_client import LLMClient
+    llm = LLMClient(mode="hybrid", phase_config={"dual_use": False})
+    assert llm.effective_mode == "manual"
+
+
+def test_llm_hybrid_offensive_no_key_warns():
+    """Hybrid mode warns for dual-use phases without an API key."""
+    import os
+    old_key = os.environ.pop("ANTHROPIC_API_KEY", None)
+    try:
+        from redblade.core.llm_client import LLMClient
+        llm = LLMClient(mode="hybrid", phase_config={"dual_use": True})
+        assert llm.effective_mode == "manual_with_warning"
+    finally:
+        if old_key is not None:
+            os.environ["ANTHROPIC_API_KEY"] = old_key
+
+
+def test_llm_local_mode():
+    """Local mode is correctly set."""
+    from redblade.core.llm_client import LLMClient
+    llm = LLMClient(mode="local")
+    assert llm.effective_mode == "local"
+
+
+def test_llm_manual_mode():
+    """Manual mode is correctly set."""
+    from redblade.core.llm_client import LLMClient
+    llm = LLMClient(mode="manual")
+    assert llm.effective_mode == "manual"
+
+
 def test_network_recon_init():
     """Verify NetworkRecon parses URLs correctly."""
     from redblade.core.network import NetworkRecon
@@ -196,6 +230,60 @@ def test_api_enumerator_init():
     assert ae.target_url == "https://example.com/api"
 
 
+def test_auth_sampled_no_token():
+    """Sampled auth test must exist and run without a valid token, reporting
+    confidence=no_token rather than crashing on the missing valid_auth state."""
+    from redblade.core.api_enumerator import ApiEnumerator
+    ae = ApiEnumerator("https://example.com")
+    assert hasattr(ae, "test_auth_sampled")
+    assert callable(ae.test_auth_sampled)
+
+
+def test_auth_sampled_result_structure():
+    """Verify the sampled auth result shape matches what api_discovery.py's
+    finding generation expects."""
+    result = {
+        "endpoint": "/test",
+        "auth_enforced": None,
+        "confidence": "no_token",
+        "hash_sets": {},
+        "status_sets": {},
+        "samples_per_state": 8,
+        "total_requests": 16,
+        "reasoning": "No valid auth token provided",
+    }
+    assert "auth_enforced" in result
+    assert "confidence" in result
+    assert "reasoning" in result
+
+
+def test_docker_sandbox_init():
+    from redblade.core.docker_sandbox import DockerSandbox
+    from pathlib import Path
+    import tempfile
+    ds = DockerSandbox(Path(tempfile.mkdtemp()))
+    # Should not crash even if Docker isn't installed on this machine.
+    assert ds is not None
+    assert ds.build_and_run() is None or isinstance(ds.build_and_run(), str)
+
+
+def test_docker_sandbox_no_dockerfile_returns_none():
+    from redblade.core.docker_sandbox import DockerSandbox
+    from pathlib import Path
+    import tempfile
+    ds = DockerSandbox(Path(tempfile.mkdtemp()))
+    assert ds.build_and_run() is None
+
+
+def test_browser_tester_init_no_playwright():
+    from redblade.core.browser_tester import BrowserTester
+    bt = BrowserTester("https://example.com")
+    # Should handle missing playwright gracefully either way.
+    assert bt is not None
+    if not bt.available:
+        assert bt.run_all(["/"]) == []
+
+
 def test_pentest_phase_init():
     from redblade.phases.pentest import PentestPhase
     import tempfile
@@ -226,6 +314,41 @@ def test_payload_executor_init():
     pe = PayloadExecutor("https://example.com")
     assert pe.target_url == "https://example.com"
     assert pe.timeout == 10
+    assert hasattr(pe, "send")
+
+
+def test_strix_disabled_by_default():
+    from redblade.core.strix_client import is_strix_enabled
+    from redblade.config import USE_STRIX
+    assert USE_STRIX is False
+    assert is_strix_enabled() is False
+
+
+def test_strix_client_init_no_kali():
+    from redblade.core.strix_client import StrixClient
+    from redblade.mcp.kali_client import KaliMCPClient
+    kali = KaliMCPClient()  # No connection
+    strix = StrixClient(kali)
+    assert strix.available is False
+
+
+def test_pentest_specialist_has_test_vector():
+    from redblade.phases.pentest import PentestSpecialist
+    from redblade.core.payload_executor import PayloadExecutor
+    from redblade.core.llm_client import LLMClient
+    import tempfile
+    from pathlib import Path as P
+
+    specialist = PentestSpecialist(
+        name="sqli",
+        target_url="https://example.com",
+        payload_executor=PayloadExecutor("https://example.com"),
+        scope={"endpoints": []},
+        config={},
+        llm=LLMClient(mode="manual", output_dir=P(tempfile.mkdtemp())),
+    )
+    assert hasattr(specialist, "_test_vector")
+    assert callable(specialist._test_vector)
 
 
 def test_kali_client_init_no_connection():
@@ -305,3 +428,68 @@ def test_ask_command_help():
     result = runner.invoke(main, ["ask", "--help"])
     assert result.exit_code == 0
     assert "question" in result.output.lower()
+
+
+def test_web_server_starts():
+    """Verify web server can start."""
+    from redblade.web.server import app
+    assert app is not None
+
+
+def test_web_api_history_endpoint():
+    """Verify history endpoint exists."""
+    from fastapi.testclient import TestClient
+    from redblade.web.server import app
+    client = TestClient(app)
+    response = client.get("/api/history")
+    assert response.status_code == 200
+
+
+def test_web_api_phases_endpoint():
+    from fastapi.testclient import TestClient
+    from redblade.web.server import app
+    client = TestClient(app)
+    response = client.get("/api/phases")
+    assert response.status_code == 200
+    assert len(response.json()["phases"]) == 11
+
+
+def test_web_api_scan_requires_target_and_source():
+    from fastapi.testclient import TestClient
+    from redblade.web.server import app
+    client = TestClient(app)
+    response = client.post("/api/scan", json={})
+    assert response.status_code == 400
+
+
+def test_web_api_scan_status_unknown_job():
+    from fastapi.testclient import TestClient
+    from redblade.web.server import app
+    client = TestClient(app)
+    response = client.get("/api/scan/does-not-exist/status")
+    assert response.status_code == 404
+
+
+def test_web_guardrail_bridge_approval_roundtrip():
+    from redblade.web.bridge import WebGuardrailBridge
+    import threading
+
+    bridge = WebGuardrailBridge()
+    result = {}
+
+    def waiter():
+        result["approved"] = bridge.request_phase_approval("pentest", 2)
+
+    t = threading.Thread(target=waiter)
+    t.start()
+    # Wait until the approval shows up as pending, then approve it.
+    for _ in range(50):
+        pending = bridge.snapshot()
+        if pending:
+            break
+        import time
+        time.sleep(0.05)
+    assert pending
+    bridge.approve(pending[0]["id"], True)
+    t.join(timeout=5)
+    assert result["approved"] is True

@@ -113,6 +113,28 @@ git config --global credential.helper cache
 git config --global credential.helper store
 ```
 
+## Strix Integration (Optional)
+
+Redblade can optionally use [Strix](https://github.com/usestrix/strix) as its
+pentest engine for Phase 07, running it on your Kali via MCP.
+
+### Enable Strix
+
+1. Install Strix on your Kali Linux
+2. Set in your `.env`:
+
+```bash
+REDBLADE_USE_STRIX=true
+REDBLADE_STRIX_PATH=/opt/strix/strix
+```
+
+3. Redblade will use Strix for Phase 07 when available
+
+### Disable Strix
+
+Set `REDBLADE_USE_STRIX=false` (default). Redblade uses its built-in
+multi-agent pentest engine instead.
+
 ## Output Structure
 
 All results are stored as Markdown files in `./redblade-outputs/`:

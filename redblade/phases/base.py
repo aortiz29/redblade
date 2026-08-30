@@ -43,6 +43,7 @@ class BasePhase(ABC):
             level=guardrail_level,
             phase_name=self.name,
             interactive=self.config.get("interactive", True),
+            approval_bridge=self.config.get("approval_bridge"),
         )
 
         # Authorize phase (Level 2 and 3 require approval)
@@ -73,6 +74,17 @@ class BasePhase(ABC):
             f"[bold green]✓[/bold green] Phase {self.number:02d} complete → {output_path}"
         )
         return output_path
+
+    def llm_phase_config(self) -> dict:
+        """Phase metadata for LLMClient's hybrid-mode resolution — whether this
+        phase is dual_use decides if hybrid mode uses "api" (paid, offensive
+        phases) or "manual" (free, passive phases) when no explicit mode is
+        forced."""
+        return {
+            "dual_use": self.dual_use,
+            "guardrail_level": self.config.get("guardrail_level", 1),
+            "phase_name": self.name,
+        }
 
     @abstractmethod
     def run(self):

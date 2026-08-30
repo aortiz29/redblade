@@ -62,8 +62,12 @@ class FingerprintPhase(BasePhase):
 
         # Optional deep LLM pass over the combined picture
         llm = LLMClient(
-            mode=self.config.get("llm_mode", "auto"),
+            mode=self.config.get("llm_mode", "hybrid"),
             output_dir=self.output_dir,
+            phase_config=self.llm_phase_config(),
+            llm_bridge=self.config.get("llm_bridge"),
+            ledger=self.config.get("ledger"),
+            scan_id=self.config.get("scan_id", 0),
         )
         self._run_llm_analysis(llm, recon)
 

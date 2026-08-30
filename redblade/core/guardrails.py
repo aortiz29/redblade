@@ -62,12 +62,15 @@ ACTIVE_ACTIONS = {
 class GuardrailEngine:
     """Enforces guardrails based on phase level and action type."""
 
-    def __init__(self, level: int = 1, phase_name: str = "", interactive: bool = True):
+    def __init__(self, level: int = 1, phase_name: str = "", interactive: bool = True, approval_bridge=None):
         self.level = GuardrailLevel(level)
         self.phase_name = phase_name
         self.interactive = interactive
         self.phase_authorized = False
         self._denied_all = False
+        # When set (Web UI runs), approvals are requested through this bridge
+        # instead of a terminal prompt — see redblade.web.bridge.WebGuardrailBridge.
+        self.approval_bridge = approval_bridge
 
     def authorize_phase(self) -> bool:
         """Request authorization to start an active/destructive phase.
@@ -78,6 +81,12 @@ class GuardrailEngine:
         if self.level == GuardrailLevel.PASSIVE:
             self.phase_authorized = True
             return True
+
+        if self.approval_bridge is not None:
+            self.phase_authorized = self.approval_bridge.request_phase_approval(
+                phase_name=self.phase_name, level=int(self.level)
+            )
+            return self.phase_authorized
 
         if not self.interactive:
             console.print(
@@ -148,6 +157,16 @@ class GuardrailEngine:
         if action not in DESTRUCTIVE_ACTIONS:
             # Active but not destructive — allowed if phase is authorized
             return self.phase_authorized
+
+        if self.approval_bridge is not None:
+            approved = self.approval_bridge.request_action_approval(
+                action=action, target=target, description=description,
+                impact=impact, reversible=reversible,
+            )
+            if approved is None:
+                self._denied_all = True
+                return False
+            return approved
 
         if not self.interactive:
             console.print(

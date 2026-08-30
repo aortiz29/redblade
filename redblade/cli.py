@@ -48,9 +48,11 @@ def main():
     default=None, help="Output directory (default: ./redblade-outputs)"
 )
 @click.option(
-    "--llm-mode", "-m", default="auto",
-    type=click.Choice(["auto", "api", "manual"]),
-    help="LLM mode: auto (API if key available), api (force API), manual (export prompts)"
+    "--llm-mode", "-m", default="hybrid",
+    type=click.Choice(["hybrid", "api", "manual", "local", "auto"]),
+    help="LLM mode: hybrid (recommended — free for passive phases, api for dual-use), "
+         "api ($$$, forces the Anthropic API), manual (export prompts), "
+         "local (Ollama/LM Studio), auto (legacy: api if key available, else manual)"
 )
 @click.option(
     "--bounty", is_flag=True, default=False,
@@ -81,8 +83,13 @@ def main():
     help="Comma-separated known endpoints to fuzz FIRST, before the generic "
          "wordlist (e.g. --endpoints /oky/open-service/status,/oky/open-service/exchange)"
 )
+@click.option(
+    "--autofix", is_flag=True, default=False,
+    help="Generate code-fix suggestions for CRITICAL/HIGH findings (and open a "
+         "GitHub PR when GITHUB_TOKEN is set and the source is a github repo)"
+)
 def scan(target, source, target_url, phases, batch, output_dir, llm_mode, bounty, brief,
-         accepted_risks, dry_run, no_interactive, auth_token, endpoints):
+         accepted_risks, dry_run, no_interactive, auth_token, endpoints, autofix):
     """Run a security assessment against one or more targets."""
     out_dir = Path(output_dir) if output_dir else OUTPUT_DIR
 
@@ -111,6 +118,7 @@ def scan(target, source, target_url, phases, batch, output_dir, llm_mode, bounty
         bounty_mode=bounty,
         auth_token=auth_token,
         known_endpoints=endpoints,
+        autofix=autofix,
     )
     orchestrator.run()
 
@@ -153,13 +161,46 @@ def _run_batch(csv_path: str, default_phases: str, output_dir: Path):
 @main.command()
 @click.option("--input", "-i", "input_dir", required=True, type=click.Path(exists=True),
               help="Path to assessment output directory")
-def report(input_dir):
-    """Generate a consolidated full-assessment.md from phase reports."""
+@click.option("--format", "-f", "output_format", default="md", type=click.Choice(["md"]),
+              help="Output format (only 'md' for now; html/pdf reserved for future use)")
+@click.option("--llm-summary", is_flag=True, default=False,
+              help="Use the Anthropic API to generate the executive summary (requires ANTHROPIC_API_KEY)")
+def report(input_dir, output_format, llm_summary):
+    """Generate a consolidated, executive-ready full-assessment.md report."""
     from redblade.report.generator import generate_full_report
 
     input_path = Path(input_dir)
-    output_path = generate_full_report(input_path)
+    output_path = generate_full_report(input_path, llm_summary=llm_summary)
     console.print(f"\n[bold green]✓[/bold green] Full report generated → {output_path}\n")
+
+
+@main.command()
+@click.option("--scan-id", "-s", "scan_id", type=int, default=None,
+              help="Show costs for a specific scan ID (default: all scans)")
+def costs(scan_id):
+    """Show API cost summary and scan history from the ledger."""
+    from redblade.core.ledger import Ledger
+
+    ledger = Ledger()
+    cost = ledger.get_cost_summary(scan_id)
+    if scan_id:
+        console.print(f"[bold]Scan #{scan_id}:[/bold] ${cost['total_cost_usd']:.4f} "
+                      f"({cost['total_calls']} calls)")
+    else:
+        console.print(f"[bold]All scans:[/bold] ${cost['total_cost_usd']:.4f} "
+                      f"({cost['total_calls']} calls, "
+                      f"{cost['total_tokens_in']}+{cost['total_tokens_out']} tokens)")
+
+    history = ledger.get_scan_history()
+    if history:
+        console.print("\n[bold]Recent scans:[/bold]")
+        for scan in history:
+            console.print(
+                f"  #{scan['id']} {scan['target']} — {scan.get('total_findings', 0)} findings "
+                f"(C:{scan.get('critical', 0)} H:{scan.get('high', 0)} "
+                f"M:{scan.get('medium', 0)} L:{scan.get('low', 0)})"
+            )
+    ledger.close()
 
 
 @main.command()

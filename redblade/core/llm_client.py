@@ -1,4 +1,23 @@
-"""LLM client — Anthropic API with fallback to manual prompt export."""
+"""LLM Client — supports 4 modes:
+
+1. "manual" — Exports prompts as .md files for copy/paste to Claude Code.
+   Free (uses plan tokens). Works for all phases.
+
+2. "api" — Calls the Anthropic API directly. Costs $$$.
+   Fully automated, no user intervention.
+
+3. "local" — Calls a local model (Ollama/LM Studio) via an OpenAI-compatible
+   API. Free, offline, lower quality. Works for all phases.
+
+4. "hybrid" (default) — Smart auto-fallback based on the phase's dual_use flag:
+   - Non-offensive phase (dual_use=False): uses "manual" (free)
+   - Offensive phase (dual_use=True) with an API key available: uses "api"
+   - Offensive phase without an API key: exports manually WITH a warning
+   The user pays $$$ only for the offensive phases that actually need it.
+
+"auto" is kept as a legacy alias (API if a key is available, else manual) for
+callers that construct an LLMClient outside of any phase's dual_use context.
+"""
 
 import json
 from pathlib import Path
@@ -6,54 +25,105 @@ from datetime import datetime, timezone
 
 from rich.console import Console
 
-from redblade.config import ANTHROPIC_API_KEY, LLM_MODEL
-
 console = Console()
 
 
 class LLMClient:
-    """Unified LLM client with auto (API) and manual (prompt export) modes."""
+    """Unified LLM client with hybrid/api/manual/local modes."""
 
-    def __init__(self, mode: str = "auto", output_dir: Path | None = None):
+    def __init__(
+        self,
+        mode: str = "hybrid",
+        output_dir: Path | None = None,
+        phase_config: dict | None = None,
+        model: str = "",
+        model_strong: str = "",
+        llm_bridge=None,
+        ledger=None,
+        scan_id: int = 0,
+    ):
         """
         Args:
-            mode: "auto" (use API if key available, else manual),
-                  "api" (force API, fail if no key),
-                  "manual" (always export prompts, never call API)
+            mode: "hybrid" (default, smart per-phase fallback), "api" (force
+                  API, fail if no key), "manual" (always export prompts),
+                  "local" (call Ollama/LM Studio), or the legacy "auto"
+                  (API if key available, else manual).
             output_dir: directory to save exported prompts in manual mode
+            phase_config: {"dual_use": bool, "guardrail_level": int,
+                  "phase_name": str} — used to resolve "hybrid" mode.
+            model: override the Anthropic model (defaults to config.LLM_MODEL)
+            model_strong: override the strong Anthropic model
+            llm_bridge: when set (Web UI runs), manual-mode prompts are routed
+                  through this WebLLMBridge's Claude Code interaction modal
+                  instead of just writing a .md file and returning a placeholder.
         """
+        from redblade.config import (
+            ANTHROPIC_API_KEY, LLM_MODEL, LLM_MODEL_STRONG,
+            LOCAL_MODEL_URL, LOCAL_MODEL_NAME,
+        )
+
         self.output_dir = output_dir
         self.prompt_export_dir = (output_dir / "prompts") if output_dir else None
+        self.phase_config = phase_config or {}
+        self.model = model or LLM_MODEL
+        self.model_strong = model_strong or LLM_MODEL_STRONG
+        self.api_key = ANTHROPIC_API_KEY
+        self.local_url = LOCAL_MODEL_URL
+        self.local_model = LOCAL_MODEL_NAME
+        self.llm_bridge = llm_bridge
+        # Optional ledger for API cost/token accounting (see redblade.core.ledger).
+        self.ledger = ledger
+        self.scan_id = scan_id
 
-        # Determine effective mode
-        if mode == "auto":
-            if ANTHROPIC_API_KEY:
-                self.mode = "api"
-            else:
-                self.mode = "manual"
-                console.print(
-                    "[yellow]No ANTHROPIC_API_KEY found. Running in manual mode — "
-                    "prompts will be exported for you to run manually.[/yellow]"
-                )
-        elif mode == "api" and not ANTHROPIC_API_KEY:
-            console.print("[bold red]✗ API mode requested but ANTHROPIC_API_KEY not set.[/bold red]")
-            raise ValueError("ANTHROPIC_API_KEY is required for API mode")
-        else:
-            self.mode = mode
+        self.effective_mode = self._resolve_effective_mode(mode)
+        # Kept for the many existing `llm.mode == "api"` checks throughout the
+        # codebase — collapses "manual_with_warning" down to "manual" since,
+        # functionally, both export a prompt rather than call an API.
+        self.mode = "manual" if self.effective_mode == "manual_with_warning" else self.effective_mode
 
         # Initialize API client if in API mode
         self._client = None
-        if self.mode == "api":
+        if self.effective_mode == "api":
             try:
                 import anthropic
-                self._client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+                self._client = anthropic.Anthropic(api_key=self.api_key)
             except ImportError:
                 console.print(
                     "[yellow]anthropic package not installed. "
                     "Install with: pip install anthropic[/yellow]"
                 )
                 console.print("[yellow]Falling back to manual mode.[/yellow]")
+                self.effective_mode = "manual"
                 self.mode = "manual"
+
+    def _resolve_effective_mode(self, mode: str) -> str:
+        """Resolve the effective LLM mode from the requested mode + phase config."""
+        if mode == "api":
+            if not self.api_key:
+                console.print("[bold red]✗ API mode requested but ANTHROPIC_API_KEY not set.[/bold red]")
+                raise ValueError("ANTHROPIC_API_KEY is required for API mode")
+            return "api"
+
+        if mode in ("manual", "local"):
+            return mode
+
+        if mode == "auto":
+            # Legacy alias: API if a key is available, else manual.
+            if self.api_key:
+                return "api"
+            console.print(
+                "[yellow]No ANTHROPIC_API_KEY found. Running in manual mode — "
+                "prompts will be exported for you to run manually.[/yellow]"
+            )
+            return "manual"
+
+        if mode == "hybrid":
+            is_dual_use = self.phase_config.get("dual_use", False)
+            if is_dual_use:
+                return "api" if self.api_key else "manual_with_warning"
+            return "manual"
+
+        return "manual"  # Unknown mode — fail safe to free/manual.
 
     def analyze(
         self,
@@ -66,13 +136,27 @@ class LLMClient:
     ) -> str:
         """Send a prompt to the LLM and return the response.
 
-        In API mode: calls the Anthropic API directly.
-        In manual mode: saves the prompt to a file and returns a placeholder.
+        Behavior depends on effective_mode:
+        - "api": calls the Anthropic API directly
+        - "local": calls Ollama/LM Studio
+        - "manual_with_warning": exports the prompt, with a dual-use warning
+        - "manual" (default/fallback): exports the prompt to a .md file
         """
-        if self.mode == "api":
-            return self._call_api(system_prompt, user_prompt, max_tokens, temperature)
-        else:
+        if self.effective_mode == "api":
+            return self._call_api(system_prompt, user_prompt, max_tokens, temperature, phase_name)
+
+        if self.effective_mode == "local":
+            return self._call_local(system_prompt, user_prompt, max_tokens, temperature)
+
+        if self.effective_mode == "manual_with_warning":
+            console.print(
+                "[bold yellow]⚠ DUAL-USE PHASE: This phase generates offensive content "
+                "that Claude Code may reject. For best results, configure ANTHROPIC_API_KEY "
+                "for automated analysis with CVP authorization.[/bold yellow]"
+            )
             return self._export_prompt(system_prompt, user_prompt, phase_name, chunk_id)
+
+        return self._export_prompt(system_prompt, user_prompt, phase_name, chunk_id)
 
     def _call_api(
         self,
@@ -80,13 +164,18 @@ class LLMClient:
         user_prompt: str,
         max_tokens: int,
         temperature: float,
+        phase_name: str = "analysis",
     ) -> str:
         """Call the Anthropic API."""
-        console.print(f"[dim]  Calling {LLM_MODEL}...[/dim]")
+        if not self.api_key:
+            console.print("[red]  No API key configured. Set ANTHROPIC_API_KEY in .env[/red]")
+            return self._export_prompt(system_prompt, user_prompt, "fallback", 0)
+
+        console.print(f"[dim]  Calling {self.model}...[/dim]")
 
         try:
             response = self._client.messages.create(
-                model=LLM_MODEL,
+                model=self.model,
                 max_tokens=max_tokens,
                 temperature=temperature,
                 system=system_prompt,
@@ -94,12 +183,75 @@ class LLMClient:
             )
             result = response.content[0].text
             console.print(f"[dim]  Response received ({len(result)} chars)[/dim]")
+            self._log_usage(phase_name, getattr(response, "usage", None))
             return result
 
         except Exception as e:
             console.print(f"[bold red]✗ API call failed: {e}[/bold red]")
             console.print("[yellow]Falling back to manual mode for this request.[/yellow]")
             return self._export_prompt(system_prompt, user_prompt, "fallback", 0)
+
+    def _log_usage(self, phase_name: str, usage) -> None:
+        """Record token usage/cost to the ledger (best-effort, never raises)."""
+        if self.ledger is None or usage is None:
+            return
+        try:
+            self.ledger.log_api_call(
+                scan_id=getattr(self, "scan_id", 0) or 0,
+                phase=phase_name,
+                agent="",
+                model=self.model,
+                tokens_in=getattr(usage, "input_tokens", 0) or 0,
+                tokens_out=getattr(usage, "output_tokens", 0) or 0,
+            )
+        except Exception:
+            pass
+
+    def _call_local(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 4000,
+        temperature: float = 0.3,
+    ) -> str:
+        """Call a local model (Ollama/LM Studio) via its OpenAI-compatible API."""
+        import httpx
+
+        try:
+            with httpx.Client(timeout=120) as client:
+                response = client.post(
+                    f"{self.local_url}/chat/completions",
+                    json={
+                        "model": self.local_model,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "max_tokens": max_tokens,
+                        "temperature": temperature,
+                    },
+                )
+
+                if response.status_code == 200:
+                    data = response.json()
+                    content = data["choices"][0]["message"]["content"]
+                    console.print(f"[dim]  Local model responded ({len(content)} chars)[/dim]")
+                    return content
+                else:
+                    console.print(
+                        f"[red]  Local model error: {response.status_code} — {response.text[:200]}[/red]"
+                    )
+                    return ""
+
+        except httpx.ConnectError:
+            console.print(
+                f"[red]  Cannot connect to local model at {self.local_url}. "
+                f"Is Ollama running? Start with: ollama serve[/red]"
+            )
+            return ""
+        except Exception as e:
+            console.print(f"[red]  Local model error: {e}[/red]")
+            return ""
 
     def _export_prompt(
         self,
@@ -158,7 +310,7 @@ class LLMClient:
                 f"**Phase:** {phase_name}\n"
                 f"**Chunk:** {chunk_id}\n"
                 f"**Timestamp:** {timestamp}\n"
-                f"**Model recommended:** {LLM_MODEL}\n\n"
+                f"**Model recommended:** {getattr(self, 'model', '') or 'claude-sonnet-4-6'}\n\n"
                 f"---\n\n"
                 f"## System Prompt\n\n"
                 f"Copy this as the system/instructions prompt:\n\n"
@@ -192,10 +344,22 @@ class LLMClient:
             else:
                 console.print(f"[yellow]  Prompt exported → {filepath}[/yellow]")
 
-        return (
+        placeholder = (
             f"[MANUAL MODE] Prompt exported for phase '{phase_name}' chunk {chunk_id}. "
             f"Run the prompt manually and save the response."
         )
+
+        if getattr(self, "llm_bridge", None) is not None:
+            return self.llm_bridge.request_response(
+                phase_name=phase_name,
+                chunk_id=chunk_id,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                filepath=str(filepath) if self.prompt_export_dir else "",
+                placeholder=placeholder,
+            )
+
+        return placeholder
 
     def parse_findings_from_response(self, response: str) -> list[dict]:
         """Parse structured findings from LLM response.

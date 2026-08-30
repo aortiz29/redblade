@@ -390,6 +390,149 @@ class ApiEnumerator:
         return result
 
     # ------------------------------------------------------------------
+    def test_auth_sampled(
+        self,
+        endpoint: str,
+        use_post: bool = False,
+        n_samples: int = 8,
+        delay_ms: float = 200,
+        timeout_sec: float = float('inf'),
+        start_time: float | None = None,
+    ) -> dict:
+        """Test authentication with multiple interleaved samples.
+
+        A single no-auth/valid-auth comparison is unreliable against APIs whose
+        response body rotates on its own (e.g. a timestamp embedded in an
+        otherwise-identical payload) — the bodies would differ regardless of
+        auth state, producing a false "auth enforced" verdict. This samples
+        each auth state N times, round-robin, and compares the resulting SETS
+        of body hashes rather than a single pair:
+
+        - valid_auth hash set == no_auth hash set -> token has no effect
+        - valid_auth hash set disjoint from no_auth hash set -> auth changes response
+        - partial overlap -> non-deterministic body; inconclusive without more
+          samples or body normalization
+
+        Args:
+            endpoint: Endpoint path to test
+            use_post: Send POST + JSON {} instead of GET (for POST-only endpoints)
+            n_samples: number of samples PER auth state (total = n_samples × states)
+            delay_ms: delay between requests in milliseconds
+            timeout_sec: Timeout in seconds from start_time
+            start_time: Start time for timeout checking
+        """
+        start_time = start_time or time.time()
+        method = "POST" if use_post else "GET"
+
+        configs = [
+            {"name": "no_auth", "header": None},
+            {"name": "invalid_auth", "header": "Bearer invalid_token_12345"},
+        ]
+        if self.auth_token:
+            configs.append({"name": "valid_auth", "header": f"Bearer {self.auth_token}"})
+
+        samples: dict = {c["name"]: [] for c in configs}
+        total_requests = n_samples * len(configs)
+        timed_out = False
+
+        console.print(
+            f"[dim]    Sampled auth test on {endpoint}: {n_samples} samples × "
+            f"{len(configs)} states = {total_requests} requests[/dim]"
+        )
+
+        try:
+            with self._client() as client:
+                for i in range(n_samples):
+                    for config in configs:
+                        if time.time() - start_time > timeout_sec:
+                            timed_out = True
+                            break
+                        headers: dict = {}
+                        if config["header"] is not None:
+                            headers["Authorization"] = config["header"]
+                        try:
+                            if use_post:
+                                headers["Content-Type"] = "application/json"
+                                r = client.post(self._url(endpoint), headers=headers, content="{}")
+                            else:
+                                r = client.get(self._url(endpoint), headers=headers)
+                            fp = self._fingerprint(r)
+                            samples[config["name"]].append({
+                                "status": fp["status_code"],
+                                "size": fp["response_size"],
+                                "hash": fp["content_hash"][:12],
+                                "sample_index": i,
+                            })
+                        except Exception:
+                            samples[config["name"]].append({
+                                "status": 0, "size": 0, "hash": "error", "sample_index": i,
+                            })
+                        time.sleep(delay_ms / 1000)
+                    if timed_out:
+                        break
+        except Exception as e:
+            console.print(f"[dim]  Sampled auth testing error on {endpoint}: {e}[/dim]")
+
+        hash_sets = {
+            name: set(s["hash"] for s in sample_list if s["hash"] != "error")
+            for name, sample_list in samples.items()
+        }
+        status_sets = {
+            name: set(s["status"] for s in sample_list if s["status"] != 0)
+            for name, sample_list in samples.items()
+        }
+
+        result: dict = {
+            "endpoint": endpoint,
+            "method": method,
+            "hash_sets": {k: sorted(v) for k, v in hash_sets.items()},
+            "status_sets": {k: sorted(v) for k, v in status_sets.items()},
+            "samples_per_state": n_samples,
+            "total_requests": total_requests,
+            "timed_out": timed_out,
+        }
+
+        no_auth_hashes = hash_sets.get("no_auth", set())
+        valid_auth_hashes = hash_sets.get("valid_auth", set())
+        no_auth_statuses = status_sets.get("no_auth", set())
+        valid_auth_statuses = status_sets.get("valid_auth", set())
+
+        if not valid_auth_hashes:
+            result["auth_enforced"] = None
+            result["confidence"] = "no_token"
+            result["reasoning"] = "No valid auth token provided — cannot determine auth enforcement"
+        elif valid_auth_statuses != no_auth_statuses:
+            result["auth_enforced"] = True
+            result["confidence"] = "high"
+            result["reasoning"] = (
+                f"Status codes differ: no_auth={sorted(no_auth_statuses)}, "
+                f"valid_auth={sorted(valid_auth_statuses)}"
+            )
+        elif valid_auth_hashes == no_auth_hashes:
+            result["auth_enforced"] = False
+            result["confidence"] = "high"
+            result["reasoning"] = "Hash sets identical — token has no observable effect"
+        elif valid_auth_hashes.issubset(no_auth_hashes):
+            result["auth_enforced"] = False
+            result["confidence"] = "medium"
+            result["reasoning"] = "Valid auth hashes are subset of no-auth hashes"
+        elif valid_auth_hashes.isdisjoint(no_auth_hashes):
+            result["auth_enforced"] = True
+            result["confidence"] = "high"
+            result["reasoning"] = "Hash sets completely disjoint — auth changes response"
+        else:
+            overlap = valid_auth_hashes & no_auth_hashes
+            unique_to_auth = valid_auth_hashes - no_auth_hashes
+            result["auth_enforced"] = None
+            result["confidence"] = "low"
+            result["reasoning"] = (
+                f"Partial overlap: {len(overlap)} shared, {len(unique_to_auth)} unique to auth. "
+                f"Non-deterministic response suspected — increase n_samples or normalize body."
+            )
+
+        return result
+
+    # ------------------------------------------------------------------
     def discover_parameters(self, endpoint: str, timeout_sec: float = float('inf'), start_time: float | None = None) -> list[dict]:
         """Probe common parameters as query args; flag ones that measurably
         change the response compared to a parameter-free baseline request.
@@ -712,6 +855,32 @@ class ApiEnumerator:
                 use_post = bool(endpoint.get("requires_post") or endpoint.get("post_differs_from_get"))
                 auth_results[path] = self.test_auth(path, use_post=use_post, timeout_sec=GLOBAL_TIMEOUT, start_time=run_start)
 
+        # Step 2b: Sampled auth re-verification (max 5 endpoints). A single
+        # no-auth/valid-auth comparison is unreliable against APIs whose body
+        # rotates on its own timing regardless of auth state — that would show
+        # up as test_auth() reporting "auth enforced" or an indeterminate
+        # result even though auth changed nothing. Re-check those cases with
+        # multiple interleaved samples before trusting the verdict.
+        auth_sampled_results: dict = {}
+        max_sampled_endpoints = 5
+        if self.auth_token:
+            endpoints_to_reverify = [
+                ep for ep in endpoints_for_auth
+                if not auth_results.get(ep["path"], {}).get("matches_baseline")
+            ][:max_sampled_endpoints]
+            if endpoints_to_reverify:
+                console.print(f"[cyan]  Auth testing (sampled): re-verifying {len(endpoints_to_reverify)} endpoint(s)...[/cyan]")
+            for idx, endpoint in enumerate(endpoints_to_reverify, 1):
+                if time.time() - run_start > GLOBAL_TIMEOUT:
+                    console.print(f"[yellow]  ⚠ Global timeout exceeded after {idx-1}/{len(endpoints_to_reverify)} sampled auth tests[/yellow]")
+                    break
+                path = endpoint["path"]
+                use_post = bool(endpoint.get("requires_post") or endpoint.get("post_differs_from_get"))
+                auth_sampled_results[path] = self.test_auth_sampled(
+                    path, use_post=use_post, n_samples=8, delay_ms=200,
+                    timeout_sec=GLOBAL_TIMEOUT, start_time=run_start,
+                )
+
         # Step 3: Parameter discovery (max 10 endpoints)
         max_param_endpoints = 10
         endpoints_for_params = all_endpoints[:max_param_endpoints]
@@ -748,6 +917,7 @@ class ApiEnumerator:
             "endpoints": all_endpoints,
             "methods": methods,
             "auth": auth_results,
+            "auth_sampled": auth_sampled_results,
             "parameters": parameters,
             "cors": cors_results,
         }

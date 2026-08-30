@@ -23,12 +23,17 @@ class PipelineOrchestrator:
         phases: list[str] | None = None,
         output_dir: Path | None = None,
         target_url: str = "",
-        llm_mode: str = "auto",
+        llm_mode: str = "hybrid",
         interactive: bool = True,
         accepted_risks: str = "",
         bounty_mode: bool = False,
         auth_token: str = "",
         known_endpoints: str = "",
+        autofix: bool = False,
+        approval_bridge=None,
+        llm_bridge=None,
+        on_phase_start=None,
+        on_phase_complete=None,
     ):
         self.target = target
         self.source = source
@@ -39,9 +44,19 @@ class PipelineOrchestrator:
         self.bounty_mode = bounty_mode
         self.auth_token = auth_token
         self.known_endpoints = known_endpoints
+        self.autofix = autofix
         self.output_dir = (output_dir or OUTPUT_DIR) / target
         self.requested_phases = phases or list(PHASES.keys())
         self.results: list[dict] = []
+        # Full findings collected across all phases (for ledger + auto-fix).
+        self.all_findings: list[dict] = []
+        # Web UI hooks — bridges route guardrail/LLM prompts to the browser
+        # instead of the terminal; callbacks report phase progress in
+        # real time (see redblade/web/server.py's background scan runner).
+        self.approval_bridge = approval_bridge
+        self.llm_bridge = llm_bridge
+        self.on_phase_start = on_phase_start
+        self.on_phase_complete = on_phase_complete
 
     def run(self):
         """Execute the pipeline."""
@@ -58,6 +73,19 @@ class PipelineOrchestrator:
         console.print(f"[bold]{'='*60}[/bold]\n")
 
         start_time = datetime.now(timezone.utc)
+
+        # SQLite ledger — scan history, API cost tracking, cross-run dedup.
+        ledger = None
+        scan_id = 0
+        try:
+            from redblade.core.ledger import Ledger
+
+            ledger = Ledger()
+            scan_id = ledger.start_scan(
+                self.target, self.source, self.requested_phases, self.llm_mode
+            )
+        except Exception as e:
+            console.print(f"[dim]  Ledger unavailable: {e}[/dim]")
 
         # Execute each requested phase in order
         for phase_name in self.requested_phases:
@@ -84,19 +112,77 @@ class PipelineOrchestrator:
                     "bounty_mode": self.bounty_mode,
                     "auth_token": self.auth_token,
                     "known_endpoints": self.known_endpoints,
+                    "approval_bridge": self.approval_bridge,
+                    "llm_bridge": self.llm_bridge,
+                    "ledger": ledger,
+                    "scan_id": scan_id,
                 },
             )
 
+            if self.on_phase_start:
+                self.on_phase_start(phase_name)
+
             output_path = phase.execute()
-            self.results.append(phase.get_summary())
+            summary = phase.get_summary()
+            self.results.append(summary)
+            self.all_findings.extend(phase.findings)
+
+            if self.on_phase_complete:
+                self.on_phase_complete(phase_name, summary)
 
         end_time = datetime.now(timezone.utc)
+
+        # Optional auto-fix: generate patches for CRITICAL/HIGH findings and,
+        # when GITHUB_TOKEN + a github source are present, open a review PR.
+        if self.autofix and self.all_findings:
+            self._run_autofix(ledger, scan_id)
+
+        # Close out the ledger with the findings summary + a cost line.
+        if ledger is not None:
+            duration = (end_time - start_time).total_seconds()
+            ledger.end_scan(scan_id, self.all_findings, duration_sec=duration)
+            for f in self.all_findings:
+                ledger.record_finding(scan_id, f)
+            cost = ledger.get_cost_summary(scan_id)
+            console.print(
+                f"[dim]  Cost: ${cost['total_cost_usd']:.4f} "
+                f"({cost['total_calls']} API calls, "
+                f"{cost['total_tokens_in']}+{cost['total_tokens_out']} tokens)[/dim]"
+            )
+            ledger.close()
 
         # Write metadata.json
         self._write_metadata(start_time, end_time)
 
         # Print summary
         self._print_summary()
+
+    def _run_autofix(self, ledger, scan_id: int):
+        """Generate auto-fix suggestions and optionally open a GitHub PR."""
+        try:
+            from redblade.core.autofix import AutoFixGenerator
+            from redblade.core.llm_client import LLMClient
+
+            console.print("\n[bold]═══ Auto-Fix ═══[/bold]")
+            llm = LLMClient(
+                mode=self.llm_mode,
+                output_dir=self.output_dir,
+                phase_config={"dual_use": False},
+                llm_bridge=self.llm_bridge,
+                ledger=ledger,
+                scan_id=scan_id,
+            )
+            generator = AutoFixGenerator(llm)
+            fixes = generator.generate_fixes(self.all_findings)
+            if not fixes:
+                console.print("[dim]  Auto-fix: no fixes generated.[/dim]")
+                return
+            path = generator.save_fixes(fixes, self.output_dir)
+            console.print(f"[green]  ✓ Auto-fixes saved → {path}[/green]")
+            # Opt-in PR creation (needs GITHUB_TOKEN + a github source).
+            generator.create_github_pr(fixes, self.source)
+        except Exception as e:
+            console.print(f"[yellow]  ⚠ Auto-fix failed: {e}[/yellow]")
 
     def _write_metadata(self, start_time: datetime, end_time: datetime):
         """Write metadata.json for this assessment."""

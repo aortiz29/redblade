@@ -92,6 +92,7 @@ class ApiDiscoveryPhase(BasePhase):
 
         # Deterministic findings — free, no LLM needed
         self._add_auth_findings(results)
+        self._add_auth_sampled_findings(results)
         self._add_shadow_api_findings(results, endpoint_mapping_text)
         self._add_cors_findings(results)
         self._add_rate_limit_findings(results)
@@ -99,8 +100,12 @@ class ApiDiscoveryPhase(BasePhase):
 
         # 6. LLM judgment pass
         llm = LLMClient(
-            mode=self.config.get("llm_mode", "auto"),
+            mode=self.config.get("llm_mode", "hybrid"),
             output_dir=self.output_dir,
+            phase_config=self.llm_phase_config(),
+            llm_bridge=self.config.get("llm_bridge"),
+            ledger=self.config.get("ledger"),
+            scan_id=self.config.get("scan_id", 0),
         )
         self._run_llm_analysis(llm, results, endpoint_mapping_text, fingerprint_data)
 
@@ -231,6 +236,40 @@ class ApiDiscoveryPhase(BasePhase):
                         f"invalid_auth -> {auth.get('invalid_auth')}"
                     ),
                     remediation="Verify the token's signature and claims server-side, not just its presence.",
+                )
+
+    def _add_auth_sampled_findings(self, results: dict):
+        """Findings from the multi-sample auth re-verification (see
+        ApiEnumerator.test_auth_sampled). Only runs on endpoints where the
+        single-shot test_auth() found a real handler (not the catch-all), to
+        confirm or refute that verdict against non-deterministic response
+        bodies (e.g. a timestamp that rotates regardless of auth state)."""
+        for endpoint, sampled in results.get("auth_sampled", {}).items():
+            if sampled.get("auth_enforced") is False and sampled.get("confidence") in ("high", "medium"):
+                self.add_finding(
+                    title=f"No Authentication Enforced (sampled): {endpoint}",
+                    severity="HIGH",
+                    description=(
+                        f"Sampled auth test ({sampled.get('samples_per_state', 0)} samples per state) "
+                        f"shows the token has no observable effect on responses. "
+                        f"Confidence: {sampled.get('confidence')}. "
+                        f"Reasoning: {sampled.get('reasoning', '')}"
+                    ),
+                    location=endpoint,
+                    evidence=f"Hash sets: {sampled.get('hash_sets', {})}",
+                    remediation="Implement and enforce authentication on this endpoint.",
+                )
+            elif sampled.get("auth_enforced") is None and sampled.get("confidence") == "low":
+                self.add_finding(
+                    title=f"Auth Status Indeterminate (non-deterministic body): {endpoint}",
+                    severity="INFO",
+                    description=(
+                        f"Non-deterministic response body detected — cannot reliably determine "
+                        f"auth enforcement from content comparison. Reasoning: {sampled.get('reasoning', '')}"
+                    ),
+                    location=endpoint,
+                    evidence=f"Hash sets: {sampled.get('hash_sets', {})}",
+                    remediation="Manual verification required with body normalization (e.g. strip timestamps before hashing).",
                 )
 
     def _add_shadow_api_findings(self, results: dict, endpoint_mapping_text: str):

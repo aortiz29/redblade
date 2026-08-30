@@ -1,33 +1,259 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Redblade — Cybersecurity Assessment Pipeline</title>
-    <style>
-        body {
-            font-family: -apple-system, system-ui, sans-serif;
-            background: #0a0e17;
-            color: #e2e8f0;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            min-height: 100vh;
-            margin: 0;
-        }
-        .container { text-align: center; }
-        h1 { font-size: 2.5rem; letter-spacing: -1px; }
-        .accent { color: #ef4444; }
-        p { color: #64748b; font-size: 1.1rem; }
-        code { background: #1e293b; padding: 4px 8px; border-radius: 4px; }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Redblade — Cybersecurity Assessment Pipeline</title>
+<link rel="stylesheet" href="/static/css/style.css">
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
-    <div class="container">
-        <h1>RED<span class="accent">BLADE</span></h1>
-        <p>Cybersecurity Assessment Pipeline — v0.1.0</p>
-        <p>Full dashboard coming in Etapa 7</p>
-        <p><code>API available at /api/phases and /api/history</code></p>
+
+<header class="app-header">
+  <div class="logo">RED<span class="accent">BLADE</span></div>
+  <div class="header-right">
+    <span><span class="status-dot off" id="kaliDot"></span>Kali MCP</span>
+    <button class="header-btn" id="btnHistory">History</button>
+    <button class="header-btn" id="btnSettings">Settings</button>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar">
+    <div class="section-title">New Assessment</div>
+
+    <div class="field">
+      <label>Target Name</label>
+      <input type="text" id="fTarget" placeholder="acme-corp-api">
     </div>
+
+    <div class="tabs" id="sourceTabs">
+      <div class="tab active" data-src="git">Git Repo</div>
+      <div class="tab" data-src="zip">ZIP</div>
+      <div class="tab" data-src="url">URL Only</div>
+      <div class="tab" data-src="csv">CSV Batch</div>
+    </div>
+    <div class="tab-panel active" data-src-panel="git">
+      <div class="field"><input type="text" id="fSourceGit" placeholder="https://github.com/org/repo.git"></div>
+    </div>
+    <div class="tab-panel" data-src-panel="zip">
+      <div class="field"><input type="file" id="fSourceZip" accept=".zip"></div>
+    </div>
+    <div class="tab-panel" data-src-panel="url">
+      <div class="field"><input type="text" id="fSourceUrl" placeholder="https://target.example.com"></div>
+    </div>
+    <div class="tab-panel" data-src-panel="csv">
+      <div class="field"><input type="file" id="fSourceCsv" accept=".csv"></div>
+      <div class="field" style="font-size:0.75rem;color:var(--text-dim)">
+        Columns: name, source, phases, target_url, auth_token, known_endpoints
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Target URL (for active testing phases)</label>
+      <input type="text" id="fTargetUrl" placeholder="https://target.example.com">
+    </div>
+    <div class="field">
+      <label>Auth Token (optional)</label>
+      <input type="text" id="fAuthToken" placeholder="Bearer token">
+    </div>
+    <div class="field">
+      <label>Known Endpoints (comma-separated, optional)</label>
+      <input type="text" id="fEndpoints" placeholder="/api/users, /api/status">
+    </div>
+
+    <div class="section-title">Phases</div>
+    <div id="phaseToggles"></div>
+
+    <div class="section-title">LLM Mode</div>
+    <div id="llmModeOptions">
+      <label class="radio-option selected" data-mode="hybrid">
+        <input type="radio" name="llmMode" value="hybrid" checked>
+        <div><div class="opt-title">Hybrid Inteligente (recomendado)</div>
+        <div class="opt-desc">Claude Code gratis + API solo para fases ofensivas</div></div>
+      </label>
+      <label class="radio-option" data-mode="api">
+        <input type="radio" name="llmMode" value="api">
+        <div><div class="opt-title">Claude API ($$$)</div>
+        <div class="opt-desc">Automático, sin intervención</div></div>
+      </label>
+      <label class="radio-option" data-mode="manual">
+        <input type="radio" name="llmMode" value="manual">
+        <div><div class="opt-title">Claude Code Only</div>
+        <div class="opt-desc">Gratis — fases ofensivas exportan prompts</div></div>
+      </label>
+      <label class="radio-option" data-mode="local">
+        <input type="radio" name="llmMode" value="local">
+        <div><div class="opt-title">Modelo Local (Ollama)</div>
+        <div class="opt-desc">Offline, gratis, menor calidad</div></div>
+      </label>
+    </div>
+
+    <div class="field" id="modelSelectorApi">
+      <label>Modelo</label>
+      <select id="fModel">
+        <option value="claude-opus-4-8">claude-opus-4-8 (mejor calidad, más caro)</option>
+        <option value="claude-sonnet-4-6" selected>claude-sonnet-4-6 (recomendado)</option>
+        <option value="claude-haiku-4-5">claude-haiku-4-5 (más rápido, menor calidad)</option>
+      </select>
+    </div>
+
+    <div class="field hidden" id="modelSelectorLocal">
+      <label>Modelo Local</label>
+      <select id="fModelLocal">
+        <option value="qwen2.5-coder:32b" selected>qwen2.5-coder:32b</option>
+        <option value="qwen2.5-coder:14b">qwen2.5-coder:14b</option>
+        <option value="deepseek-coder-v2:16b">deepseek-coder-v2:16b</option>
+        <option value="codellama:34b">codellama:34b</option>
+        <option value="custom">custom...</option>
+      </select>
+      <input type="text" id="fModelLocalCustom" placeholder="custom model name" class="hidden" style="margin-top:6px">
+    </div>
+
+    <details class="advanced">
+      <summary>▸ Avanzado</summary>
+      <div class="checkbox-row"><input type="checkbox" id="fBounty"><label for="fBounty">Bug Bounty Mode</label></div>
+      <div class="checkbox-row"><input type="checkbox" id="fAutofix"><label for="fAutofix">Auto-Fix Generation</label></div>
+      <div class="field"><label>Accepted Risks file path</label><input type="text" id="fAcceptedRisks"></div>
+      <div class="field"><label>Postman Collection path</label><input type="text" id="fPostman"></div>
+    </details>
+
+    <button class="btn-run" id="btnRun">▶ Run Assessment</button>
+
+    <div class="disclaimer">
+      ⚠ Phases with active/destructive guardrail levels require explicit authorization.
+      Only test targets you are authorized to assess.
+    </div>
+  </aside>
+
+  <!-- ============ CONTENT ============ -->
+  <main class="content">
+    <div class="tabs" id="mainTabs">
+      <div class="tab active" data-tab="dashboard">Dashboard</div>
+      <div class="tab" data-tab="results">Results</div>
+      <div class="tab" data-tab="history">History</div>
+      <div class="tab" data-tab="interrogation">Interrogation</div>
+    </div>
+
+    <!-- Dashboard tab -->
+    <div class="tab-panel active" data-panel="dashboard">
+      <div class="pipeline-bar" id="pipelineBar"></div>
+
+      <div class="stats-bar">
+        <div class="stat-card critical"><div class="val" id="statCritical">0</div><div class="lbl">Critical</div></div>
+        <div class="stat-card high"><div class="val" id="statHigh">0</div><div class="lbl">High</div></div>
+        <div class="stat-card medium"><div class="val" id="statMedium">0</div><div class="lbl">Medium</div></div>
+        <div class="stat-card low"><div class="val" id="statLow">0</div><div class="lbl">Low</div></div>
+        <div class="stat-card"><div class="val" id="statTotal">0</div><div class="lbl">Total Findings</div></div>
+        <div class="stat-card"><div class="val" id="statPhasesDone">0/0</div><div class="lbl">Phases Done</div></div>
+      </div>
+
+      <div class="panel" id="agentPanel" style="display:none">
+        <h3>Agent Activity</h3>
+        <div id="agentList"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Results</h3>
+        <div class="results-grid" id="resultsGrid"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Live Log</h3>
+        <div class="live-log" id="liveLog"></div>
+      </div>
+    </div>
+
+    <!-- Results tab -->
+    <div class="tab-panel" data-panel="results">
+      <div class="field" style="max-width:400px">
+        <label>Target</label>
+        <select id="reportTargetSelect"></select>
+      </div>
+      <div class="field" style="max-width:400px">
+        <label>Report File</label>
+        <select id="reportFileSelect"></select>
+      </div>
+      <button class="header-btn" id="btnDownloadReport">Download .md</button>
+      <div class="markdown-view" id="markdownView" style="margin-top:14px"></div>
+    </div>
+
+    <!-- History tab -->
+    <div class="tab-panel" data-panel="history">
+      <div id="historyList"></div>
+    </div>
+
+    <!-- Interrogation tab -->
+    <div class="tab-panel" data-panel="interrogation">
+      <div class="field" style="max-width:400px">
+        <label>Target</label>
+        <select id="interroTargetSelect"></select>
+      </div>
+      <div class="field">
+        <label>Question</label>
+        <textarea id="interroQuestion" rows="3" placeholder="Why didn't you find SQL injection on /api/users?"></textarea>
+      </div>
+      <button class="header-btn" id="btnAsk">Submit</button>
+      <div class="interrogation-answer hidden" id="interroAnswer"></div>
+    </div>
+  </main>
+</div>
+
+<footer class="app-footer">
+  <span>Redblade v<span id="footerVersion">0.1.0</span></span>
+  <span id="footerConn">Idle</span>
+</footer>
+
+<!-- ============ MODALS ============ -->
+<div class="modal-overlay" id="modalLevel2">
+  <div class="modal level2">
+    <h2>🛡️ ACTIVE PHASE — Level 2 Guardrail</h2>
+    <p>Phase: <strong id="l2Phase"></strong></p>
+    <p>Target: <strong id="l2Target"></strong></p>
+    <p>This phase will send active requests to the target. Actions include: scanning, fuzzing, sending payloads.</p>
+    <p style="color:var(--yellow)">Ensure you have authorization to test this target.</p>
+    <div class="modal-actions">
+      <button class="btn-approve" id="l2Authorize">Authorize Phase</button>
+      <button class="btn-deny" id="l2Skip">Skip Phase</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modalLevel3">
+  <div class="modal level3">
+    <h2>🔴 DESTRUCTIVE ACTION — Level 3 Guardrail</h2>
+    <p>Action: <strong id="l3Action"></strong></p>
+    <p>Target: <strong id="l3Target"></strong></p>
+    <p>Impact: <strong id="l3Impact"></strong></p>
+    <p>Reversible: <strong id="l3Reversible"></strong></p>
+    <p style="color:var(--red)">This action can modify the target. Approve only if explicitly authorized.</p>
+    <div class="modal-actions">
+      <button class="btn-approve" id="l3Approve">Approve Action</button>
+      <button class="btn-deny" id="l3Deny">Deny Action</button>
+      <button class="btn-deny-all" id="l3DenyAll">Deny All & Stop</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modalClaude">
+  <div class="modal claude">
+    <h2>⚠ Claude Code Interaction Required</h2>
+    <p style="font-size:0.8rem;color:var(--text-dim)">Phase: <span id="ccPhase"></span> — copy this prompt into Claude Code, paste the response below.</p>
+    <div class="prompt-box" id="ccSystemPrompt"></div>
+    <div class="prompt-box" id="ccUserPrompt"></div>
+    <button class="header-btn" id="ccCopy">Copy to Clipboard</button>
+    <div class="field" style="margin-top:10px">
+      <label>Claude Code Response</label>
+      <textarea id="ccResponse" rows="6"></textarea>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-approve" id="ccSubmit">Submit Response</button>
+      <button class="btn-deny" id="ccSkip">Skip</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/js/app.js"></script>
 </body>
 </html>
