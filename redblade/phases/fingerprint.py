@@ -27,12 +27,28 @@ PROMPTS_DIR = Path(__file__).parent.parent / "prompts" / "fingerprint"
 
 # port -> (severity, why it matters when open)
 RISKY_PORTS = {
+    21: ("HIGH", "FTP transmits credentials in plaintext."),
     23: ("CRITICAL", "Telnet transmits credentials and session data in plaintext."),
-    445: ("HIGH", "SMB exposure is a common target for relay/lateral-movement techniques."),
+    135: ("MEDIUM", "MSRPC exposed — commonly abused for lateral movement."),
+    139: ("MEDIUM", "NetBIOS exposed — information disclosure."),
+    161: ("HIGH", "SNMP exposed — often uses default community strings."),
+    445: ("HIGH", "SMB exposed to internet — EternalBlue and relay attacks."),
+    1433: ("HIGH", "MSSQL database port should not be reachable from the public internet."),
+    1521: ("HIGH", "Oracle database port should not be reachable from the public internet."),
+    2375: ("CRITICAL", "Docker API exposed without TLS — full host compromise."),
+    2376: ("HIGH", "Docker API exposed — verify certificate authentication."),
     3306: ("HIGH", "MySQL should not be reachable from the public internet."),
     3389: ("HIGH", "RDP exposure is a common initial-access vector (brute force, known CVEs)."),
+    5432: ("HIGH", "PostgreSQL database port should not be reachable from the public internet."),
+    5555: ("CRITICAL", "Android Debug Bridge exposed — device takeover."),
+    5900: ("HIGH", "VNC exposed — often weak or no authentication."),
+    5984: ("HIGH", "CouchDB exposed — often no auth by default."),
     6379: ("CRITICAL", "Redis has no authentication by default and frequently allows unauthenticated data/RCE access."),
+    6443: ("HIGH", "Kubernetes API exposed — verify authentication."),
+    9200: ("HIGH", "Elasticsearch exposed — often no authentication."),
+    11211: ("HIGH", "Memcached exposed — no auth, DDoS amplification vector."),
     27017: ("CRITICAL", "MongoDB has historically shipped with no authentication by default, leading to mass data exposure."),
+    50000: ("HIGH", "Jenkins exposed — often weak authentication."),
 }
 
 
@@ -83,6 +99,23 @@ class FingerprintPhase(BasePhase):
     def _add_security_header_findings(self, results: dict):
         sec = results.get("security_headers", {})
         target = self.config.get("target_url", self.source)
+
+        grade = sec.get("grade", "?")
+        if grade in ("D", "E", "F"):
+            self.add_finding(
+                title=f"Security Headers Grade: {grade}",
+                severity="HIGH" if grade == "F" else "MEDIUM",
+                description=(
+                    f"Overall security headers grade is {grade}. "
+                    f"{sec.get('score_description', '')}"
+                ),
+                location=target,
+                evidence=(
+                    f"Present: {len(sec.get('headers_present', {}))}, "
+                    f"Missing: {len(sec.get('headers_missing', []))}"
+                ),
+                remediation="Implement all recommended security headers. See OWASP Secure Headers Project.",
+            )
 
         for info in sec.get("headers", {}).values():
             if info["status"] == "missing":

@@ -121,7 +121,7 @@ class ReconnaissancePhase(BasePhase):
 
         domain = NetworkRecon(target_url).domain
 
-        subdomains = self._certificate_transparency(domain)
+        subdomains = self._enumerate_subdomains(domain)
         exposed_paths = self._exposed_paths_check(target_url)
         fingerprint_data, fingerprint_summary = self._load_fingerprint_data(target_url)
 
@@ -190,6 +190,119 @@ class ReconnaissancePhase(BasePhase):
         result = sorted(subdomains)
         console.print(f"[green]  ✓ Found {len(result)} unique subdomains via CT logs[/green]")
         return result
+
+    def _hackertarget_subdomains(self, domain: str) -> set[str]:
+        """Query HackerTarget free API for subdomains."""
+        try:
+            with httpx.Client(timeout=10) as client:
+                response = client.get(f"https://api.hackertarget.com/hostsearch/?q={domain}")
+                if response.status_code == 200 and "error" not in response.text.lower():
+                    subs = set()
+                    for line in response.text.splitlines():
+                        if "," in line:
+                            hostname = line.split(",")[0].strip().lower()
+                            if hostname.endswith(f".{domain}") or hostname == domain:
+                                subs.add(hostname)
+                    return subs
+        except Exception:
+            pass
+        return set()
+
+    def _alienvault_subdomains(self, domain: str) -> set[str]:
+        """Query AlienVault OTX for subdomains."""
+        try:
+            with httpx.Client(timeout=10) as client:
+                response = client.get(
+                    f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns",
+                    headers={"Accept": "application/json"},
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    subs = set()
+                    for record in data.get("passive_dns", []):
+                        hostname = record.get("hostname", "").lower()
+                        if hostname.endswith(f".{domain}") or hostname == domain:
+                            subs.add(hostname)
+                    return subs
+        except Exception:
+            pass
+        return set()
+
+    def _urlscan_subdomains(self, domain: str) -> set[str]:
+        """Query URLScan.io for subdomains seen in scans."""
+        try:
+            with httpx.Client(timeout=10) as client:
+                response = client.get(
+                    f"https://urlscan.io/api/v1/search/?q=domain:{domain}&size=100"
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    subs = set()
+                    for result in data.get("results", []):
+                        page = result.get("page", {})
+                        hostname = page.get("domain", "").lower()
+                        if hostname.endswith(f".{domain}") or hostname == domain:
+                            subs.add(hostname)
+                    return subs
+        except Exception:
+            pass
+        return set()
+
+    def _rapiddns_subdomains(self, domain: str) -> set[str]:
+        """Query RapidDNS for subdomains."""
+        try:
+            import re
+            with httpx.Client(timeout=10) as client:
+                response = client.get(f"https://rapiddns.io/subdomain/{domain}?full=1")
+                if response.status_code == 200:
+                    subs = set()
+                    pattern = re.compile(
+                        r'([a-zA-Z0-9][-a-zA-Z0-9]*\.' + re.escape(domain) + r')'
+                    )
+                    for match in pattern.finditer(response.text):
+                        subs.add(match.group(1).lower())
+                    return subs
+        except Exception:
+            pass
+        return set()
+
+    def _enumerate_subdomains(self, domain: str) -> list[str]:
+        """Enumerate subdomains from multiple passive sources (no API keys needed)."""
+        console.print("[bold cyan]  Enumerating subdomains from 5 sources...[/bold cyan]")
+        all_subs: set[str] = set()
+
+        console.print("[dim]    Source 1/5: Certificate Transparency (crt.sh)...[/dim]")
+        ct_subs = set(self._certificate_transparency(domain))
+        all_subs.update(ct_subs)
+        console.print(f"[dim]    → {len(ct_subs)} from crt.sh[/dim]")
+
+        console.print("[dim]    Source 2/5: HackerTarget...[/dim]")
+        ht_subs = self._hackertarget_subdomains(domain)
+        all_subs.update(ht_subs)
+        console.print(f"[dim]    → {len(ht_subs)} from HackerTarget[/dim]")
+
+        console.print("[dim]    Source 3/5: AlienVault OTX...[/dim]")
+        av_subs = self._alienvault_subdomains(domain)
+        all_subs.update(av_subs)
+        console.print(f"[dim]    → {len(av_subs)} from AlienVault[/dim]")
+
+        console.print("[dim]    Source 4/5: URLScan.io...[/dim]")
+        us_subs = self._urlscan_subdomains(domain)
+        all_subs.update(us_subs)
+        console.print(f"[dim]    → {len(us_subs)} from URLScan[/dim]")
+
+        console.print("[dim]    Source 5/5: RapidDNS...[/dim]")
+        rd_subs = self._rapiddns_subdomains(domain)
+        all_subs.update(rd_subs)
+        console.print(f"[dim]    → {len(rd_subs)} from RapidDNS[/dim]")
+
+        clean_subs = {s for s in all_subs if "*" not in s and s.strip()}
+
+        console.print(
+            f"[green]  ✓ Subdomain enumeration: {len(clean_subs)} unique subdomains "
+            f"from 5 sources[/green]"
+        )
+        return sorted(clean_subs)
 
     def _exposed_paths_check(self, target_url: str) -> list[dict]:
         """Check common sensitive paths for exposure, filtering soft-404s."""

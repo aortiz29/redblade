@@ -20,7 +20,9 @@ console = Console()
 
 DNS_RECORD_TYPES = ["A", "AAAA", "MX", "TXT", "NS", "SOA", "CNAME", "CAA"]
 
-# 9 security headers to check, keyed by lowercase header name
+# 15 security headers to check, keyed by lowercase header name. Headers marked with
+# "special" get value-aware handling in _security_headers (they aren't simply
+# "missing = bad").
 SECURITY_HEADERS = {
     "strict-transport-security": {"name": "HSTS", "missing_severity": "HIGH"},
     "content-security-policy": {"name": "Content-Security-Policy", "missing_severity": "HIGH"},
@@ -31,6 +33,16 @@ SECURITY_HEADERS = {
     "permissions-policy": {"name": "Permissions-Policy", "missing_severity": "LOW"},
     "cross-origin-opener-policy": {"name": "Cross-Origin-Opener-Policy (COOP)", "missing_severity": "LOW"},
     "cross-origin-resource-policy": {"name": "Cross-Origin-Resource-Policy (CORP)", "missing_severity": "LOW"},
+    "x-permitted-cross-domain-policies": {
+        "name": "X-Permitted-Cross-Domain-Policies", "missing_severity": "LOW",
+    },
+    "x-download-options": {"name": "X-Download-Options", "missing_severity": "LOW"},
+    "x-dns-prefetch-control": {"name": "X-DNS-Prefetch-Control", "missing_severity": "LOW"},
+    "expect-ct": {"name": "Expect-CT", "missing_severity": "LOW"},
+    "access-control-allow-origin": {
+        "name": "CORS (Access-Control-Allow-Origin)", "missing_severity": "INFO", "special": "cors",
+    },
+    "cache-control": {"name": "Cache-Control", "missing_severity": "LOW", "special": "cache"},
 }
 
 # Headers that leak implementation details
@@ -70,33 +82,46 @@ CDN_WAF_HEADER_MAP = {
     "x-cdn": "Generic CDN",
 }
 
-# Common ports checked during a passive fingerprint pass — port -> service label
-COMMON_PORTS = {
-    21: "FTP",
-    22: "SSH",
-    23: "Telnet",
-    25: "SMTP",
-    53: "DNS",
-    80: "HTTP",
-    110: "POP3",
-    143: "IMAP",
-    443: "HTTPS",
-    445: "SMB",
-    993: "IMAPS",
-    995: "POP3S",
-    1433: "MSSQL",
-    1521: "Oracle",
-    3306: "MySQL",
-    3389: "RDP",
-    5432: "PostgreSQL",
-    5900: "VNC",
-    6379: "Redis",
-    8080: "HTTP-Alt",
-    8443: "HTTPS-Alt",
-    8888: "HTTP-Alt2",
-    9200: "Elasticsearch",
-    27017: "MongoDB",
+# Top 100 TCP ports checked during a passive fingerprint pass (nmap --top-ports 100
+# equivalent) — port -> service label
+TOP_100_PORTS = {
+    7: "Echo", 20: "FTP-Data", 21: "FTP", 22: "SSH", 23: "Telnet",
+    25: "SMTP", 43: "WHOIS", 53: "DNS", 67: "DHCP", 68: "DHCP",
+    69: "TFTP", 79: "Finger", 80: "HTTP", 81: "HTTP-Alt",
+    88: "Kerberos", 110: "POP3", 111: "RPCBind", 113: "Auth",
+    119: "NNTP", 123: "NTP", 135: "MSRPC", 137: "NetBIOS-NS",
+    138: "NetBIOS-DGM", 139: "NetBIOS-SSN", 143: "IMAP",
+    161: "SNMP", 162: "SNMP-Trap", 179: "BGP", 194: "IRC",
+    220: "IMAP3", 389: "LDAP", 443: "HTTPS", 444: "SNPP",
+    445: "SMB", 464: "Kerberos", 465: "SMTPS", 500: "IKE",
+    513: "RLogin", 514: "RSH", 515: "LPD", 520: "RIP",
+    523: "IBM-DB2", 530: "RPC", 543: "Klogin", 544: "Kshell",
+    548: "AFP", 554: "RTSP", 587: "SMTP-Sub", 593: "HTTP-RPC",
+    631: "IPP", 636: "LDAPS", 873: "Rsync", 902: "VMware",
+    990: "FTPS", 993: "IMAPS", 995: "POP3S",
+    1025: "NFS-or-IIS", 1080: "SOCKS", 1099: "RMI",
+    1433: "MSSQL", 1434: "MSSQL-Browser", 1521: "Oracle",
+    1723: "PPTP", 2049: "NFS", 2082: "cPanel",
+    2083: "cPanel-SSL", 2181: "ZooKeeper", 2222: "SSH-Alt",
+    2375: "Docker", 2376: "Docker-SSL", 3000: "Dev-Server",
+    3128: "Squid", 3268: "LDAP-GC", 3306: "MySQL",
+    3389: "RDP", 3690: "SVN", 4443: "HTTPS-Alt",
+    4444: "Metasploit", 5000: "UPnP", 5432: "PostgreSQL",
+    5555: "ADB", 5601: "Kibana", 5672: "RabbitMQ",
+    5900: "VNC", 5984: "CouchDB", 6000: "X11",
+    6379: "Redis", 6443: "Kubernetes-API", 6667: "IRC",
+    7001: "WebLogic", 7077: "Spark", 8000: "HTTP-Alt",
+    8008: "HTTP-Alt", 8080: "HTTP-Proxy", 8081: "HTTP-Alt",
+    8443: "HTTPS-Alt", 8888: "HTTP-Alt",
+    9000: "SonarQube", 9090: "Prometheus", 9092: "Kafka",
+    9200: "Elasticsearch", 9300: "ES-Transport",
+    9418: "Git", 9999: "Aastra", 10000: "Webmin",
+    11211: "Memcached", 27017: "MongoDB", 27018: "MongoDB",
+    50000: "Jenkins", 50070: "HDFS",
 }
+
+# Backward-compatible alias — older imports reference COMMON_PORTS
+COMMON_PORTS = TOP_100_PORTS
 
 
 class NetworkRecon:
@@ -296,6 +321,28 @@ class NetworkRecon:
 
         for key, spec in SECURITY_HEADERS.items():
             value = headers_lower.get(key)
+            special = spec.get("special")
+
+            # CORS: presence isn't inherently bad — only an overly permissive value is.
+            if special == "cors":
+                if value is None:
+                    entry = {
+                        "name": spec["name"], "status": "not-set", "severity": "INFO",
+                        "value": None, "issues": [],
+                    }
+                else:
+                    issues = []
+                    severity = "INFO"
+                    if value.strip() == "*":
+                        issues.append("Access-Control-Allow-Origin is '*' — allows any origin")
+                        severity = "MEDIUM"
+                    entry = {
+                        "name": spec["name"], "status": "present", "severity": severity,
+                        "value": value, "issues": issues,
+                    }
+                analyzed[key] = entry
+                continue
+
             entry = {
                 "name": spec["name"],
                 "status": "present" if value else "missing",
@@ -325,7 +372,70 @@ class NetworkRecon:
             if h in headers_lower:
                 info_leak[h] = headers_lower[h]
 
-        return {"headers": analyzed, "info_leak": info_leak}
+        # Build present/missing/issues views for scoring and reporting
+        headers_present = {
+            e["name"]: e.get("value") for e in analyzed.values() if e["status"] == "present"
+        }
+        headers_missing = [e["name"] for e in analyzed.values() if e["status"] == "missing"]
+        issues = []
+        for e in analyzed.values():
+            if e.get("issues"):
+                issues.append({"name": e["name"], "severity": e["severity"], "issues": e["issues"]})
+            elif e["status"] == "missing":
+                issues.append({"name": e["name"], "severity": e["severity"], "issues": ["missing"]})
+
+        security = {
+            "headers": analyzed,
+            "info_leak": info_leak,
+            "headers_present": headers_present,
+            "headers_missing": headers_missing,
+            "issues": issues,
+        }
+
+        grade = self._calculate_security_score(security)
+        security["grade"] = grade
+        security["score_description"] = {
+            "A": "Excellent — all critical headers present and well configured",
+            "B": "Good — most headers present, minor improvements needed",
+            "C": "Fair — several important headers missing",
+            "D": "Poor — many security headers missing",
+            "E": "Very Poor — most security headers missing",
+            "F": "Critical — almost no security headers configured",
+        }.get(grade, "Unknown")
+
+        console.print(
+            f"[green]  ✓ Security headers: {len(headers_present)} present, "
+            f"{len(headers_missing)} missing, {len(issues)} issues — Grade: {grade}[/green]"
+        )
+
+        return security
+
+    def _calculate_security_score(self, security: dict) -> str:
+        """Calculate A-F security header score (similar to SecurityHeaders.com)."""
+        total_checks = 15  # Total headers we check
+        present = len(security.get("headers_present", {}))
+
+        issues = security.get("issues", [])
+        critical_issues = sum(1 for i in issues if i.get("severity") in ("HIGH", "CRITICAL"))
+        medium_issues = sum(1 for i in issues if i.get("severity") == "MEDIUM")
+
+        # Base: percentage of headers present, then deduct for weighted issues
+        base_score = (present / max(total_checks, 1)) * 100
+        base_score -= critical_issues * 15  # -15 per critical issue
+        base_score -= medium_issues * 5     # -5 per medium issue
+        base_score = max(0, min(100, base_score))
+
+        if base_score >= 90:
+            return "A"
+        elif base_score >= 75:
+            return "B"
+        elif base_score >= 60:
+            return "C"
+        elif base_score >= 40:
+            return "D"
+        elif base_score >= 20:
+            return "E"
+        return "F"
 
     def _analyze_csp(self, csp_value: str) -> list[str]:
         issues = []
@@ -438,16 +548,49 @@ class NetworkRecon:
     # ------------------------------------------------------------------
     # Port scan
     # ------------------------------------------------------------------
+    HTTP_PROBE_PORTS = {80, 81, 443, 8000, 8008, 8080, 8081, 8443, 8888, 3000, 5000, 9090}
+    # Services that emit a banner on connect — don't send a probe, just read.
+    BANNER_ON_CONNECT_PORTS = {21, 22, 25, 110, 143}
+
     def _port_scan(self) -> dict:
+        """Scan the top 100 ports with best-effort banner grabbing."""
+        console.print(f"[dim]  Scanning top {len(TOP_100_PORTS)} ports...[/dim]")
         open_ports = []
-        for port, service in COMMON_PORTS.items():
+
+        for port, service in TOP_100_PORTS.items():
             try:
-                sock = socket.create_connection((self.domain, port), timeout=2)
-                sock.close()
-                open_ports.append({"port": port, "service": service})
-            except Exception:
+                with socket.create_connection((self.domain, port), timeout=2) as sock:
+                    banner = ""
+                    try:
+                        sock.settimeout(2)
+                        if port in self.HTTP_PROBE_PORTS:
+                            sock.sendall(
+                                b"HEAD / HTTP/1.0\r\nHost: " + self.domain.encode() + b"\r\n\r\n"
+                            )
+                        elif port in self.BANNER_ON_CONNECT_PORTS:
+                            pass  # these services send a banner on connect
+                        else:
+                            sock.sendall(b"\r\n")
+
+                        banner_bytes = sock.recv(1024)
+                        banner = banner_bytes.decode("utf-8", errors="ignore").strip()[:200]
+                    except (socket.timeout, OSError):
+                        pass
+
+                    open_ports.append({
+                        "port": port,
+                        "service": service,
+                        "state": "open",
+                        "banner": banner,
+                    })
+            except (socket.timeout, ConnectionRefusedError, OSError):
                 continue
-        return {"open_ports": open_ports, "checked_count": len(COMMON_PORTS)}
+
+        console.print(
+            f"[green]  ✓ Ports: {len(open_ports)} open "
+            f"(scanned {len(TOP_100_PORTS)} ports)[/green]"
+        )
+        return {"open_ports": open_ports, "checked_count": len(TOP_100_PORTS)}
 
     # ------------------------------------------------------------------
     # Summary text for LLM prompt injection
@@ -484,7 +627,10 @@ class NetworkRecon:
         lines.append("")
 
         sec = r.get("security_headers", {})
-        lines.append("## Security Headers")
+        grade = sec.get("grade", "?")
+        lines.append(f"## Security Headers (Grade: {grade})")
+        if sec.get("score_description"):
+            lines.append(f"- Score: {grade} — {sec.get('score_description', '')}")
         for key, info in sec.get("headers", {}).items():
             status_line = f"- {info['name']}: {info['status']}"
             if info.get("issues"):
@@ -516,7 +662,8 @@ class NetworkRecon:
         lines.append("## Open Ports")
         if ports:
             for p in ports:
-                lines.append(f"- {p['port']}/tcp ({p['service']})")
+                banner_info = f" — {p['banner'][:80]}" if p.get("banner") else ""
+                lines.append(f"- {p['port']}/tcp ({p['service']}){banner_info}")
         else:
             lines.append("- None of the commonly-checked ports responded as open")
 
