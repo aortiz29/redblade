@@ -1,0 +1,44 @@
+# Redblade Configuration
+
+# LLM Backend
+# Required for 'api' mode, and for dual-use (offensive) phases in 'hybrid' mode.
+ANTHROPIC_API_KEY=your-api-key-here
+REDBLADE_LLM_MODEL=claude-sonnet-4-6
+# REDBLADE_LLM_MODEL=claude-opus-4-6
+
+# Kali MCP Connection
+KALI_MCP_HOST=192.168.1.50
+KALI_MCP_PORT=3000
+KALI_MCP_SSH_KEY=~/.ssh/kali_rsa
+
+# Web UI
+REDBLADE_PORT=8081
+REDBLADE_HOST=0.0.0.0
+
+# Output
+REDBLADE_OUTPUT_DIR=./redblade-outputs
+
+# Strong LLM model (for recon, validation — high-leverage steps)
+REDBLADE_LLM_MODEL_STRONG=claude-opus-4-8
+
+# LLM Mode: hybrid (recommended), api, manual, local
+REDBLADE_LLM_MODE=hybrid
+
+# Local model (Ollama / LM Studio — for 'local' mode)
+REDBLADE_LOCAL_MODEL_URL=http://localhost:11434/v1
+REDBLADE_LOCAL_MODEL_NAME=qwen2.5-coder:32b
+
+# Docker sandbox for DAST (Phase 07 Pentest)
+REDBLADE_DOCKER_ENABLED=false
+REDBLADE_DOCKER_NETWORK=none
+
+# Accepted risks file (vendor's by-design behaviors — prevents false positives)
+REDBLADE_ACCEPTED_RISKS=
+
+# Strix (optional third-party pentest tool — install on Kali)
+# Set to true to use Strix for Phase 07 instead of Redblade's built-in pentest
+REDBLADE_USE_STRIX=false
+REDBLADE_STRIX_PATH=/opt/strix/strix
+
+# GitHub token (for auto-fix PR creation with --autofix — optional)
+GITHUB_TOKEN=

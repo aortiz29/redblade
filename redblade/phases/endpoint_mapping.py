@@ -76,7 +76,7 @@ class EndpointMappingPhase(BasePhase):
             )
 
             # Parse endpoints from response
-            if llm.mode == "api":
+            if llm.returns_real_response:
                 endpoints = llm.parse_findings_from_response(response)
                 all_endpoints.extend(endpoints)
 

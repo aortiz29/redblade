@@ -298,3 +298,7 @@ def list_phases():
     console.print()
     console.print(table)
     console.print()
+
+
+if __name__ == "__main__":
+    main()

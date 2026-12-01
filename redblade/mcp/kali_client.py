@@ -8,6 +8,7 @@ with instructions for manual execution.
 """
 
 import json
+import os
 import httpx
 from pathlib import Path
 from rich.console import Console
@@ -19,6 +20,23 @@ console = Console()
 
 class KaliMCPClient:
     """Client for the Kali MCP server."""
+
+    # Maps common LLM-proposed short names to the MCP server's canonical tool names.
+    TOOL_ALIASES = {
+        "nmap": "nmap_scan",
+        "nuclei": "nuclei_scan",
+        "openvas": "openvas_scan",
+        "bloodhound": "bloodhound_collect",
+        "metasploit": "metasploit_run",
+        "msf": "metasploit_run",
+        "sqlmap": "sqlmap_run",
+        "crackmapexec": "crackmapexec_run",
+        "cme": "crackmapexec_run",
+        "impacket": "impacket_run",
+        "gobuster": "gobuster_run",
+        "nikto": "nikto_scan",
+        "certipy": "certipy_run",
+    }
 
     def __init__(self, output_dir: Path | None = None):
         self.host = KALI_MCP_HOST
@@ -63,6 +81,8 @@ class KaliMCPClient:
         Returns:
             Dict with: success, output, error
         """
+        # Normalize common short names to the MCP server's canonical tool names.
+        tool = self.TOOL_ALIASES.get(tool.strip().lower(), tool)
         command = {"tool": tool, "params": params, "description": description}
         self.command_log.append(command)
 
@@ -78,6 +98,7 @@ class KaliMCPClient:
                 response = client.post(
                     f"{self.base_url}/execute",
                     json={"tool": tool, "params": params},
+                    headers={"X-Redblade-Token": os.getenv("REDBLADE_MCP_TOKEN", "")},
                 )
                 if response.status_code == 200:
                     result = response.json()

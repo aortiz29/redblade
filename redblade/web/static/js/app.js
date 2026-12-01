@@ -146,7 +146,7 @@ document.getElementById("btnRun").addEventListener("click", async () => {
     let source = "";
     let batchPath = "";
     if (activeSrcTab === "git") source = document.getElementById("fSourceGit").value.trim();
-    else if (activeSrcTab === "url") source = document.getElementById("fSourceUrl").value.trim();
+    else if (activeSrcTab === "url") source = document.getElementById("fTargetUrl").value.trim();
     else if (activeSrcTab === "zip") source = await uploadIfNeeded(document.getElementById("fSourceZip"));
     else if (activeSrcTab === "csv") batchPath = await uploadIfNeeded(document.getElementById("fSourceCsv"));
 
@@ -164,6 +164,16 @@ document.getElementById("btnRun").addEventListener("click", async () => {
       postman_collection: document.getElementById("fPostman").value.trim(),
     };
 
+    const urlRe = /^https?:\/\//i;
+    if (activeSrcTab === "url" && !urlRe.test(body.source)) {
+      alert("La URL de origen debe empezar con http:// o https://");
+      return;
+    }
+    if (body.target_url && !urlRe.test(body.target_url)) {
+      alert("El Target URL debe empezar con http:// o https://");
+      return;
+    }
+
     const res = await fetch("/api/scan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -171,6 +181,13 @@ document.getElementById("btnRun").addEventListener("click", async () => {
     });
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 409) {
+        if (confirm((data.error || "Ya hay un scan corriendo.") + "\n¿Cancelar el scan colgado para poder reintentar?")) {
+          await fetch("/api/scans/reset", { method: "POST" });
+          alert("Scan previo cancelado. Volvé a tocar ▶ Run Assessment.");
+        }
+        return;
+      }
       alert(data.error || "Failed to start scan");
       return;
     }
@@ -195,6 +212,12 @@ function startPolling() {
 async function pollStatus() {
   if (!state.jobId) return;
   const res = await fetch(`/api/scan/${state.jobId}/status`);
+  if (res.status === 404) {
+    clearInterval(state.pollTimer);
+    state.jobId = null;
+    document.getElementById("footerConn").textContent = "El job ya no existe (el server se reinició). Iniciá un nuevo scan.";
+    return;
+  }
   if (!res.ok) return;
   const s = await res.json();
 

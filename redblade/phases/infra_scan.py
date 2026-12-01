@@ -109,18 +109,24 @@ Analyze these infrastructure scan results and identify:
             max_tokens=6000,
         )
 
-        # Parse findings if in API mode
-        if llm.mode == "api":
+        # Parse findings whenever the LLM actually returned a real response
+        # (api, local, or manual routed through a live Web UI bridge). Pure CLI
+        # manual exports a prompt and returns a placeholder — nothing to parse.
+        if llm.returns_real_response and response:
             findings = llm.parse_findings_from_response(response)
-            for f in findings:
-                self.add_finding(
-                    title=f.get("title", "Unnamed finding"),
-                    severity=f.get("severity", "MEDIUM"),
-                    description=f.get("description", ""),
-                    location=f.get("location", target),
-                    evidence=f.get("evidence", ""),
-                    remediation=f.get("remediation", ""),
-                )
+            if findings:
+                for f in findings:
+                    self.add_finding(
+                        title=f.get("title", "Unnamed finding"),
+                        severity=f.get("severity", "MEDIUM"),
+                        description=f.get("description", ""),
+                        location=f.get("location", target),
+                        evidence=f.get("evidence", ""),
+                        remediation=f.get("remediation", ""),
+                    )
+            else:
+                console.print("[yellow]  Could not parse findings from LLM response.[/yellow]")
+                console.print(f"[dim]  Response preview: {response[:300]}[/dim]")
 
         # Save raw JSON
         raw_path = self.output_dir / "09-infra-scan-raw.json"

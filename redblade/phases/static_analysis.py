@@ -163,7 +163,7 @@ class StaticAnalysisPhase(BasePhase):
         # ═══════════════════════════════════════════════
         # STEP 6: Completeness Critic
         # ═══════════════════════════════════════════════
-        if all_findings and llm.mode == "api":
+        if all_findings and llm.returns_real_response:
             console.print("\n[bold]═══ Step 5: Completeness Critic ═══[/bold]")
             critic = CompletenesssCritic(llm=llm, max_passes=2)
 
@@ -180,7 +180,7 @@ class StaticAnalysisPhase(BasePhase):
         # ═══════════════════════════════════════════════
         # STEP 7: Adversarial Validation
         # ═══════════════════════════════════════════════
-        if all_findings and llm.mode == "api":
+        if all_findings and llm.returns_real_response:
             console.print("\n[bold]═══ Step 6: Adversarial Validation ═══[/bold]")
             adversarial_prompt_path = PROMPTS_DIR / "adversarial.md"
             adversarial_prompt = adversarial_prompt_path.read_text(encoding="utf-8") if adversarial_prompt_path.exists() else ""

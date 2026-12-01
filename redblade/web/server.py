@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import shutil
 import threading
 import uuid
@@ -37,6 +38,9 @@ active_scans: dict[str, dict] = {}
 _scans_lock = threading.Lock()
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
 class _LogCapture(io.TextIOBase):
     """Captures rich console output into a job's rolling log buffer instead
     of (or in addition to) stdout, so the Web UI can show a live log."""
@@ -48,7 +52,7 @@ class _LogCapture(io.TextIOBase):
     def write(self, text: str) -> int:
         self.real_stdout.write(text)
         for line in text.splitlines():
-            line = line.strip()
+            line = _ANSI_RE.sub("", line).strip()
             if not line:
                 continue
             self.job["log"].append(
@@ -189,7 +193,7 @@ async def scan_status(job_id: str):
         "pending_approvals": job["guardrail_bridge"].snapshot(),
         "pending_llm_prompts": [
             {k: v for k, v in p.items() if k != "system_prompt" and k != "user_prompt"}
-            | {"system_prompt_preview": p["system_prompt"][:2000], "user_prompt_preview": p["user_prompt"][:4000]}
+            | {"system_prompt_preview": p["system_prompt"], "user_prompt_preview": p["user_prompt"]}
             for p in job["llm_bridge"].snapshot()
         ],
         "error": job["error"],
@@ -226,6 +230,33 @@ async def submit_llm_response(job_id: str, request: Request):
     else:
         ok = job["llm_bridge"].submit(prompt_id, data.get("response", ""))
     return {"ok": ok}
+
+
+@app.post("/api/scan/{job_id}/cancel")
+async def cancel_scan(job_id: str):
+    """Mark one scan cancelled. The worker thread is daemonic and cannot be
+    force-killed, but flipping the status frees the 'already running' guard
+    and lets the UI stop polling a job that hung."""
+    job = active_scans.get(job_id)
+    if not job:
+        return JSONResponse({"error": "Unknown job_id"}, status_code=404)
+    if job["status"] == "running":
+        job["status"] = "cancelled"
+        job["error"] = "Cancelled by user"
+    return {"ok": True, "status": job["status"]}
+
+
+@app.post("/api/scans/reset")
+async def reset_running_scans():
+    """Cancel every still-'running' job to clear a stuck scan that is blocking
+    new ones (the 'A scan is already running' 409)."""
+    cancelled = []
+    for jid, job in active_scans.items():
+        if job["status"] == "running":
+            job["status"] = "cancelled"
+            job["error"] = "Cancelled by user (reset)"
+            cancelled.append(jid)
+    return {"ok": True, "cancelled": cancelled}
 
 
 @app.post("/api/upload")

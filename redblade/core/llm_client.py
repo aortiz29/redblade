@@ -20,6 +20,7 @@ callers that construct an LLMClient outside of any phase's dual_use context.
 """
 
 import json
+import os
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -58,7 +59,7 @@ class LLMClient:
                   instead of just writing a .md file and returning a placeholder.
         """
         from redblade.config import (
-            ANTHROPIC_API_KEY, LLM_MODEL, LLM_MODEL_STRONG,
+            LLM_MODEL, LLM_MODEL_STRONG,
             LOCAL_MODEL_URL, LOCAL_MODEL_NAME,
         )
 
@@ -67,7 +68,9 @@ class LLMClient:
         self.phase_config = phase_config or {}
         self.model = model or LLM_MODEL
         self.model_strong = model_strong or LLM_MODEL_STRONG
-        self.api_key = ANTHROPIC_API_KEY
+        # Read the API key live (not the import-time frozen config constant) so a
+        # key set, changed, or removed after import — tests, a late .env — is seen.
+        self.api_key = os.getenv("ANTHROPIC_API_KEY", "")
         self.local_url = LOCAL_MODEL_URL
         self.local_model = LOCAL_MODEL_NAME
         self.llm_bridge = llm_bridge
@@ -125,6 +128,20 @@ class LLMClient:
 
         return "manual"  # Unknown mode — fail safe to free/manual.
 
+    @property
+    def returns_real_response(self) -> bool:
+        """True when analyze() yields real model output worth parsing.
+
+        - api / local: the model answered programmatically.
+        - manual with a live bridge (Web UI modal): the human pastes a real
+          answer, so it is parseable too.
+        - pure CLI manual: analyze() only exports a prompt and returns a
+          placeholder string, so there is nothing to parse.
+        """
+        if self.effective_mode in ("api", "local"):
+            return True
+        return self.llm_bridge is not None
+
     def analyze(
         self,
         system_prompt: str,
@@ -177,7 +194,6 @@ class LLMClient:
             response = self._client.messages.create(
                 model=self.model,
                 max_tokens=max_tokens,
-                temperature=temperature,
                 system=system_prompt,
                 messages=[{"role": "user", "content": user_prompt}],
             )

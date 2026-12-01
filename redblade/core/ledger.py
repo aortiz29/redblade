@@ -94,6 +94,18 @@ class Ledger:
                 times_seen INTEGER DEFAULT 1,
                 FOREIGN KEY (scan_id) REFERENCES scans(id)
             );
+
+            CREATE TABLE IF NOT EXISTS decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scan_id INTEGER,
+                phase TEXT,
+                iteration INTEGER,
+                event TEXT,
+                mode TEXT,
+                detail TEXT,
+                timestamp TEXT,
+                FOREIGN KEY (scan_id) REFERENCES scans(id)
+            );
             """
         )
         self.conn.commit()
@@ -150,6 +162,50 @@ class Ledger:
             self.conn.commit()
         except sqlite3.Error:
             pass
+
+    def log_decision(
+        self, scan_id: int, phase: str, iteration: int,
+        event: str, mode: str, detail: dict | None = None,
+    ):
+        """Record one loop/agent decision for observability (pentagi-inspired).
+
+        event is a short tag ('decision', 'tool_exec', 'stop', 'end', ...);
+        detail is any JSON-serializable dict (tool, stop_reason, previews).
+        Best-effort — never raises into the pipeline."""
+        try:
+            self.conn.execute(
+                "INSERT INTO decisions (scan_id, phase, iteration, event, mode, "
+                "detail, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    scan_id, phase, iteration, event, mode,
+                    json.dumps(detail or {}, default=str), _now(),
+                ),
+            )
+            self.conn.commit()
+        except sqlite3.Error:
+            pass
+
+    def get_decisions(self, scan_id: int, limit: int = 200) -> list[dict]:
+        """Return recorded decisions for a scan, oldest first (debugging/UI)."""
+        try:
+            cursor = self.conn.execute(
+                "SELECT phase, iteration, event, mode, detail, timestamp "
+                "FROM decisions WHERE scan_id=? ORDER BY id ASC LIMIT ?",
+                (scan_id, limit),
+            )
+            rows = []
+            for phase, iteration, event, mode, detail, ts in cursor.fetchall():
+                try:
+                    detail_obj = json.loads(detail) if detail else {}
+                except (json.JSONDecodeError, ValueError):
+                    detail_obj = {}
+                rows.append({
+                    "phase": phase, "iteration": iteration, "event": event,
+                    "mode": mode, "detail": detail_obj, "timestamp": ts,
+                })
+            return rows
+        except sqlite3.Error:
+            return []
 
     def check_duplicate(self, finding: dict) -> bool:
         """Return True if this finding has been recorded before (cross-run dedup).

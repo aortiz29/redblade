@@ -6,7 +6,7 @@ from pathlib import Path
 from rich.console import Console
 
 from redblade.phases.base import BasePhase
-from redblade.core.agents import CoordinatorAgent
+from redblade.core.agents import CoordinatorAgent, SpecialistAgent
 from redblade.core.llm_client import LLMClient
 from redblade.core.impact_discipline import IMPACT_DISCIPLINE_BLOCK
 
@@ -34,12 +34,7 @@ class VulnHuntingPhase(BasePhase):
         detected_techs = self._detect_technologies(fingerprint_data)
         hunt_agents = self._select_hunt_agents(detected_techs)
 
-        # Coordinator decides which hunts are relevant
-        coordinator = CoordinatorAgent(
-            name="vuln-hunting-coordinator",
-            model=self.config.get("llm_model", "auto"),
-            system_prompt=self._load_text(PROMPTS_DIR / "system.md"),
-        )
+        # Context the coordinator and each hunt reason over.
         coordinator_context = {
             "threat_model": threat_model,
             "detected_technologies": detected_techs,
@@ -47,11 +42,46 @@ class VulnHuntingPhase(BasePhase):
             "recon": recon_data,
             "static_analysis": static_analysis,
         }
-        coordinator_output = coordinator.decide(coordinator_context)
+
+        # Coordinator decides which of the selected hunts are actually relevant
+        # to this target, using the shared multi-agent framework (core.agents).
+        # It only adds value when a real model is driving (api/local); in manual
+        # mode it would just spawn an empty approval modal, so we skip it and run
+        # every selected hunt. analyze_and_activate() also falls back to
+        # "activate all" on a parse failure, so this degrades safely.
+        coordinator_llm = LLMClient(
+            mode=self.config.get("llm_mode", "hybrid"),
+            output_dir=self.output_dir,
+            phase_config=self.llm_phase_config(),
+            llm_bridge=self.config.get("llm_bridge"),
+            ledger=self.config.get("ledger"),
+            scan_id=self.config.get("scan_id", 0),
+        )
+        specialists = [
+            SpecialistAgent(
+                name=hunt_name,
+                skill_path=PROMPTS_DIR / "hunts" / f"hunt-{hunt_name}.md",
+                description=f"Enterprise hunt for the {hunt_name} attack surface",
+            )
+            for hunt_name in hunt_agents
+        ]
+        if specialists and coordinator_llm.mode in ("api", "local"):
+            coordinator = CoordinatorAgent(specialists, coordinator_llm)
+            activated = coordinator.analyze_and_activate(
+                system_prompt=self._load_text(PROMPTS_DIR / "system.md"),
+                target_context=json.dumps(
+                    {**coordinator_context, "static_analysis": (static_analysis or "")[:4000]},
+                    indent=2,
+                    default=str,
+                ),
+            )
+            hunts_to_run = activated or hunt_agents
+        else:
+            hunts_to_run = hunt_agents
 
         # Run hunt agents in parallel / sequence
         hunt_results = []
-        for hunt_name in hunt_agents:
+        for hunt_name in hunts_to_run:
             hunt_file = PROMPTS_DIR / "hunts" / f"hunt-{hunt_name}.md"
             if not hunt_file.exists():
                 console.print(f"[dim]  Hunt {hunt_name} not found, skipping.[/dim]")
@@ -80,8 +110,8 @@ class VulnHuntingPhase(BasePhase):
 
             hunt_results.append({"hunt": hunt_name, "response": response})
 
-            # Parse findings if in API mode
-            if llm.mode == "api":
+            # Parse findings whenever the response is real (api/local/manual+bridge)
+            if llm.returns_real_response:
                 findings = llm.parse_findings_from_response(response)
                 for f in findings:
                     # Apply 7-question validation gate

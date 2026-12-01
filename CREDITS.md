@@ -14,6 +14,8 @@ Redblade is an original project designed and developed independently. During our
 - sast-skills — utkusen
 - web-check — Lissy93
 - security-skills — jpoindexter
+- Antifox / Artex — Autumn-27 (design reference: agent planner/worker split, context compaction, structured finding recording)
+- PentAGI — vxcontrol (design reference: multi-agent orchestration and LLM-decision observability / tracing)
 
 Redblade does not fork, embed, or redistribute code from any of these projects. Where Redblade integrates with third-party tools, it does so through their public CLI/API interfaces as an orchestration layer.
 

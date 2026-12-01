@@ -56,3 +56,23 @@ scope.json
 brief.md
 links.txt
 accepted-risks.md
+
+# Private project context (not for public)
+CLAUDE.md
+
+# Scan results (user-generated, not code)
+redblade-outputs/
+
+# Knowledge extraction (internal reference)
+KNOWLEDGE-BASE.md
+knowledge-base/
+
+# Blueprint/session files
+redblade serve --port 8081REDBLADE-*.md
+*-BLUEPRINT.md
+
+# Environment
+.env
+
+# macOS
+.DS_Store

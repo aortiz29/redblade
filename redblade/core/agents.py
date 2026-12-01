@@ -67,7 +67,7 @@ class SpecialistAgent:
             max_tokens=max_tokens,
         )
 
-        if llm.mode == "api":
+        if llm.returns_real_response and response:
             self.findings = llm.parse_findings_from_response(response)
             console.print(
                 f"[green]  ✓ Agent [{self.name}]: {len(self.findings)} findings[/green]"
@@ -141,30 +141,45 @@ class CoordinatorAgent:
             max_tokens=2000,
         )
 
-        # Parse coordinator response
-        if self.llm.mode == "api":
+        # Parse coordinator response. Honor BOTH an explicit `activate` list and
+        # a `skip` map/list so an operator asking for `{"activate": []}` or
+        # skipping agents is respected — not silently overridden into "run all".
+        if self.llm.returns_real_response:
+            data = None
             try:
-                # Find JSON in response
                 start = response.find("{")
                 end = response.rfind("}") + 1
                 if start != -1 and end > start:
                     data = json.loads(response[start:end])
-                    self.activated = data.get("activate", [])
-                    self.context = data
-                else:
-                    # Fallback: activate all
-                    self.activated = list(self.specialists.keys())
             except (json.JSONDecodeError, ValueError):
-                # Fallback: activate all
+                data = None
+
+            if isinstance(data, dict):
+                self.context = data
+                raw_skip = data.get("skip")
+                skip = set(raw_skip.keys()) if isinstance(raw_skip, dict) else set(raw_skip or [])
+                if "activate" in data:
+                    # Explicit positive list wins; skip still trims it.
+                    self.activated = [n for n in (data.get("activate") or []) if n not in skip]
+                elif skip:
+                    # Only a skip list given → run everything except those.
+                    self.activated = [n for n in self.specialists if n not in skip]
+                else:
+                    self.activated = list(self.specialists.keys())
+            else:
+                # Genuinely unparseable guidance → fail safe to all (loud).
+                console.print("[yellow]  Coordinator response unparseable; activating all specialists.[/yellow]")
                 self.activated = list(self.specialists.keys())
         else:
-            # Manual mode: activate all (user will decide)
+            # Manual without a bridge: no real decision available → activate all.
             self.activated = list(self.specialists.keys())
+
+        # Keep only names we actually have a specialist for.
+        self.activated = [name for name in self.activated if name in self.specialists]
 
         # Activate the selected specialists
         for name in self.activated:
-            if name in self.specialists:
-                self.specialists[name].active = True
+            self.specialists[name].active = True
 
         active_count = len(self.activated)
         total_count = len(self.specialists)
@@ -255,7 +270,7 @@ class CompletenesssCritic:
                 max_tokens=4000,
             )
 
-            if self.llm.mode == "api":
+            if self.llm.returns_real_response:
                 pass_findings = self.llm.parse_findings_from_response(response)
                 if not pass_findings:
                     console.print(

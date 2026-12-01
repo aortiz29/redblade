@@ -100,7 +100,7 @@ class ThreatModelingPhase(BasePhase):
         )
 
         # 4. Parse the JSON OBJECT response (not the usual findings array)
-        threat_model = self._parse_threat_model(response, llm.mode)
+        threat_model = self._parse_threat_model(response, llm.returns_real_response)
 
         # 5. Convert attack paths into findings
         for path in threat_model.get("attack_paths", []):
@@ -154,9 +154,9 @@ class ThreatModelingPhase(BasePhase):
     def _load_text(self, path: Path) -> str:
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
-    def _parse_threat_model(self, response: str, llm_mode: str) -> dict:
+    def _parse_threat_model(self, response: str, can_parse: bool) -> dict:
         empty = {"attack_paths": [], "risk_matrix": {}, "recommendations": {}}
-        if llm_mode != "api":
+        if not can_parse:
             return empty
 
         try:

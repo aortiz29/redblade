@@ -386,7 +386,7 @@ class ApiDiscoveryPhase(BasePhase):
             max_tokens=6000,
         )
 
-        if llm.mode == "api":
+        if llm.returns_real_response:
             llm_findings = llm.parse_findings_from_response(response)
             for f in llm_findings:
                 self.add_finding(
