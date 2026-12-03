@@ -1,0 +1,121 @@
+# Redblade — Orquestador modular, Paso 1
+
+Base del contrato de módulo + módulo nativo (infra-scan existente, envuelto).
+**No** se tocó la lógica de escaneo. Strix, daemons, clasificador, ledger-gate y
+gate quedan para pasos siguientes.
+
+## 1. Cómo está hecho el infra-scan actual (leído, no modificado)
+
+Flujo real: **form/CLI → orquestador → BasePhase.execute() (guardrail) →
+InfraScanPhase.run() (MCP a Kali) → LLM analiza → findings + reporte .md + raw JSON**.
+
+Entry points y funciones clave:
+
+| Pieza | Archivo:líneas | Qué hace |
+|---|---|---|
+| Lanzamiento CLI | `redblade/cli.py:109-123` | arma `PipelineOrchestrator(target, source, phases=[...])` y `.run()` |
+| Lanzamiento Web | `redblade/web/server.py:106-113` | igual, en un thread de fondo con bridges de UI |
+| Orquestador | `redblade/orchestrator/pipeline.py:95-137` | por cada fase: `importlib` → instancia `phase_class(target, source, output_dir, config)` → `phase.execute()`; crea `Ledger` + `scan_id` y los mete en `config` |
+| Base de fase | `redblade/phases/base.py:33-76` | `execute()`: inicia guardrail, `authorize_phase()`, llama `run()`, escribe el reporte `.md` |
+| `add_finding` | `redblade/phases/base.py:96-113` | acumula dicts `{title, severity(UPPER), description, location, evidence, remediation}` en `self.findings` |
+| **Infra-scan** | `redblade/phases/infra_scan.py:27-149` | el scan en sí (ver abajo) |
+| MCP a Kali | `redblade/mcp/kali_client.py:91-131` | `execute(tool, params)`: si `connected` → `POST /execute`; si no → exporta comando. `/health` en `:75-89` |
+| LLM + costo | `redblade/core/llm_client.py:149-228` | `analyze()` (api/manual/local/hybrid), `_log_usage()` escribe al ledger; `parse_findings_from_response()` en `:384-429` |
+| Medidor costo | `redblade/core/ledger.py:150-164, 251-273` | `log_api_call()` (tokens+costo), `get_cost_summary(scan_id)` → `{total_cost_usd, total_tokens_in/out, total_calls}` |
+| Config Kali | `redblade/config.py:153-155` | `KALI_MCP_HOST` / `KALI_MCP_PORT` (default 3000), desde `.env` |
+
+Qué hace `InfraScanPhase.run()` concretamente:
+1. Normaliza el target: si viene URL, saca el host para nmap (`infra_scan.py:37-41`).
+2. Instancia `KaliMCPClient` (`:44`), que al construirse chequea `/health`.
+3. Corre **nuclei** (`:54-63`) y **nmap** (`:66-75`) vía `kali.execute(...)`; guarda
+   `scan_results["nuclei"|"nmap"] = {success, output, error}`.
+4. BloodHound: `pass` (TODO en el código original, `:77-81`).
+5. Exporta comandos (`:84`).
+6. LLM `analyze()` sobre los outputs (`:115-121`), parsea findings
+   (`:126-137`) → `self.add_finding(...)`.
+7. Guarda crudo en `09-infra-scan-raw.json` (`:143-147`).
+
+## 2. Cómo se mapeó cada canal del contrato
+
+El `NativeModule` (`redblade/orchestrator/modules/native.py`) corre esa misma fase
+sin reescribirla (la instancia y la `execute()` en un thread) y mapea:
+
+| Canal del contrato | De dónde sale | Dónde |
+|---|---|---|
+| `ModuleResult.findings` | `phase.findings` (los dicts del LLM) → `Finding` con `severity_source="llm_asserted"` | `native.py:_to_finding` |
+| `Finding.raw_ref` | apunta al Artifact combinado `native-kali:infra-scan-raw` | `native.py:collect` |
+| `ModuleResult.raw_artifacts` | `09-infra-scan-raw.json` (combinado) + stdout verbatim por tool en `<out>/native-kali/raw/<tool>.txt` | `native.py:_build_artifacts` |
+| `ModuleResult.leads` | reglas deterministas v1 sobre el stdout de nmap/nuclei | `native.py:_build_leads` |
+| `ModuleResult.completion_reason` | estado del thread + `scan_results` | `native.py:_completion_reason` |
+| `ModuleResult.cost` | `ledger.get_cost_summary(scan_id)` → `{usd, tokens}` | `native.py:_build_cost` |
+
+Notas de diseño:
+- **`orchestrator.py` → paquete `orchestrator/`.** No podían coexistir el archivo y
+  el paquete del mismo nombre. Moví el código **verbatim** a
+  `orchestrator/pipeline.py` (idéntico a git HEAD) y `orchestrator/__init__.py`
+  re-exporta `PipelineOrchestrator`, así `from redblade.orchestrator import
+  PipelineOrchestrator` (cli.py y web/server.py) sigue funcionando y **el demo de
+  la UI no cambia**.
+- **Severidad siempre `llm_asserted`**: el infra-scan no calcula CVSS; la severidad
+  la afirma el LLM. (Un módulo que compute CVSS pondría `computed_cvss`.)
+- **`cvss=None`** siempre; `cwe`/`cve`/`category→vulnclass` solo si el LLM los
+  incluyó en el finding.
+- **Preflight desacoplado del boot**: el motor/UI arrancan siempre. `preflight([...])`
+  solo chequea los `requires_services` de los módulos **encendidos** en ese job.
+  Para `kali_mcp` hace `GET http://KALI_MCP_HOST:KALI_MCP_PORT/health` (del `.env`).
+- **Costo**: solo hay número real en modo `api` (es cuando el ledger registra
+  llamadas). En `manual`/`hybrid`-sin-key → `{usd: None, tokens: None}`.
+
+## 3. Archivos nuevos
+
+```
+redblade/orchestrator/__init__.py          # re-export PipelineOrchestrator + contrato
+redblade/orchestrator/pipeline.py          # (movido verbatim desde orchestrator.py)
+redblade/orchestrator/contract.py          # dataclasses del contrato
+redblade/orchestrator/module.py            # interfaz abstracta Module (submit/poll/collect)
+redblade/orchestrator/preflight.py         # preflight(enabled_modules) -> PreflightResult
+redblade/orchestrator/modules/__init__.py
+redblade/orchestrator/modules/native.py    # NativeModule (envuelve InfraScanPhase)
+redblade/orchestrator/harness.py           # CLI de prueba -> ModuleResult en JSON
+```
+
+## 4. Cómo correrlo (lo corrés vos — necesita tu red/venv/MCP)
+
+```bash
+python -m redblade.orchestrator.harness --target 192.168.100.21 --kind ip
+python -m redblade.orchestrator.harness --target 192.168.100.21 --kind ip --json-out result.json
+```
+
+- Corre `preflight` primero; si el MCP de Kali no responde, aborta con error claro
+  y **no** escanea. (`--skip-preflight` para saltarlo en debug.)
+- El JSON del `ModuleResult` va a stdout; los logs a stderr.
+- Exit 0 si `completion_reason == completed`, 1 en cualquier otro caso.
+
+Validación ya hecha (sin correr scans ni tocar red): `py_compile` de todo, el shim
+de compatibilidad (`PipelineOrchestrator` importa OK), serialización JSON del
+contrato con enums como string, e import limpio del `NativeModule` + lógica de
+`preflight`.
+
+## 5. TODOs (lo que queda para iterar)
+
+**Reglas de leads v1** (`native.py`, sección `_build_leads` / `_leads_from_*`) — es
+el prototipo del expediente, deliberadamente chico:
+- El mapa de puertos well-known por servicio es mínimo y hardcodeado → debería
+  salir de `nmap-services` o una DB real.
+- El parseo de nmap/nuclei asume el **texto por defecto**; conviene pasar a
+  `-oX`/JSON (nmap) y `-json` (nuclei) para robustez.
+- No hay **dedup** de leads contra findings confirmados (un lead puede repetir un
+  finding real).
+- Los leads no tienen severidad/confianza todavía.
+
+**Otros:**
+- `Finding.raw_ref` apunta al artifact combinado, no al tool exacto (nuclei vs nmap)
+  que originó cada finding. Falta atribución por-tool.
+- `hints` se pasan al módulo y al config de la fase, pero **infra_scan aún no los
+  consume** (`native.py:submit`, config `"hints"`).
+- `completion_reason` nunca emite `budget_exhausted`/`timeout`: el nativo tiene
+  `cost_control="none"`. Hook listo en `_completion_reason` para cuando el loop LLM
+  tenga tope de costo/tiempo.
+- `reproduction` queda `None` (el infra-scan no produce pasos de reproducción
+  estructurados).
+```
