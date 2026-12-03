@@ -63,6 +63,10 @@ class CompletionReason(str, Enum):
     TIMEOUT = "timeout"
     STOPPED = "stopped"
     FAILED = "failed"
+    # The module was gated by a human-authorization guardrail and ran without
+    # authorization, so it did no work. Distinct from FAILED (a real error) so a
+    # caller can tell "not allowed to run" apart from "tried and broke".
+    NOT_AUTHORIZED = "not_authorized"
 
 
 class ModuleKind(str, Enum):

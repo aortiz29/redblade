@@ -82,14 +82,36 @@ redblade/orchestrator/harness.py           # CLI de prueba -> ModuleResult en JS
 ## 4. Cómo correrlo (lo corrés vos — necesita tu red/venv/MCP)
 
 ```bash
-python -m redblade.orchestrator.harness --target 192.168.100.21 --kind ip
-python -m redblade.orchestrator.harness --target 192.168.100.21 --kind ip --json-out result.json
+python -m redblade.orchestrator.harness --target 192.168.100.21 --kind ip --authorize --json-out result.json
 ```
 
+- `--authorize` (alias `--yes`) **pre-concede** el guardrail Nivel-2 de la fase
+  para correr headless. Es **explícito y nunca default**: el guardrail existe por
+  una razón. Sin el flag, la fase queda bloqueada y el resultado vuelve con
+  `completion_reason="not_authorized"` (no `failed`).
 - Corre `preflight` primero; si el MCP de Kali no responde, aborta con error claro
   y **no** escanea. (`--skip-preflight` para saltarlo en debug.)
 - El JSON del `ModuleResult` va a stdout; los logs a stderr.
-- Exit 0 si `completion_reason == completed`, 1 en cualquier otro caso.
+- Exit codes: **0** completed, **3** not_authorized (bloqueado, no es fallo),
+  **1** cualquier otro.
+
+### Autorización: cómo funciona y qué elegí
+
+- `web/bridge.py` (`WebGuardrailBridge.request_phase_approval(phase_name, level)`)
+  es el puente que el guardrail (`core/guardrails.py:85-96`) usa para pedir la
+  aprobación de una fase: en la web espera el click del browser y devuelve
+  `True/False`. El harness replica ese grant con un bridge mínimo
+  (`_PreAuthorizedGuardrailBridge` en `native.py`) que devuelve `True` al instante
+  (= el humano pre-autorizó).
+- `NativeModule(authorize=True)` inyecta ese bridge en el `config` de la fase
+  (`approval_bridge`), igual que la web. Sin `authorize`, no hay bridge y el
+  guardrail, en modo no-interactivo, deniega.
+- **Representación de "no autorizado":** `completion_reason="not_authorized"`
+  (valor nuevo del enum), NO un `status needs_input`. Es un estado terminal limpio
+  (la fase completó su ciclo, solo omitió el scan), así que `needs_input` —que
+  implica el round-trip interactivo poll→needs_input→approve— no corresponde a este
+  paso. Se detecta leyendo `phase.guardrail.phase_authorized`, la decisión real del
+  guardrail. En `poll()` sale como `status="done"` + `completion_reason="not_authorized"`.
 
 Validación ya hecha (sin correr scans ni tocar red): `py_compile` de todo, el shim
 de compatibilidad (`PipelineOrchestrator` importa OK), serialización JSON del

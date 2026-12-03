@@ -69,6 +69,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip the Kali MCP preflight check (for debugging only).",
     )
+    p.add_argument(
+        "--authorize",
+        "--yes",
+        dest="authorize",
+        action="store_true",
+        help=(
+            "PRE-grant the infra-scan's human-authorization guardrail so it runs "
+            "headless. EXPLICIT and off by default — the guardrail exists on purpose; "
+            "only pass this for a target you are authorized to test. Without it the "
+            "run comes back completion_reason=not_authorized (not failed)."
+        ),
+    )
     return p.parse_args(argv)
 
 
@@ -90,7 +102,16 @@ def main(argv: list[str] | None = None) -> int:
     module = NativeModule(
         output_root=Path(args.output_root) if args.output_root else None,
         llm_mode=args.llm_mode or None,
+        authorize=args.authorize,
     )
+    if args.authorize:
+        print("[harness] authorization PRE-GRANTED (--authorize): guardrail will be satisfied.", file=sys.stderr)
+    else:
+        print(
+            "[harness] no --authorize: the Level-2 guardrail will gate the scan "
+            "(expect completion_reason=not_authorized). Pass --authorize to run it.",
+            file=sys.stderr,
+        )
 
     # Preflight: only the enabled modules' required services are checked.
     if not args.skip_preflight:
@@ -134,9 +155,19 @@ def main(argv: list[str] | None = None) -> int:
     # The JSON goes to stdout (clean), logs to stderr, so it can be piped.
     print(text)
 
-    # Exit code mirrors completion: 0 completed, 1 anything else.
+    # Exit code distinguishes the three outcomes so scripts don't confuse them:
+    #   0 = completed, 3 = not_authorized (gated, not a failure), 1 = anything else.
     from redblade.orchestrator.contract import CompletionReason
-    return 0 if result.completion_reason == CompletionReason.COMPLETED else 1
+    if result.completion_reason == CompletionReason.COMPLETED:
+        return 0
+    if result.completion_reason == CompletionReason.NOT_AUTHORIZED:
+        print(
+            "[harness] NOT AUTHORIZED: the scan was gated by the guardrail and did "
+            "not run. Re-run with --authorize to execute it.",
+            file=sys.stderr,
+        )
+        return 3
+    return 1
 
 
 if __name__ == "__main__":

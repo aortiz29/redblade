@@ -47,6 +47,32 @@ from redblade.orchestrator.module import Module
 # Raw-output filename the infra-scan phase writes (verbatim scan_results).
 RAW_JSON_NAME = "09-infra-scan-raw.json"
 
+
+class _PreAuthorizedGuardrailBridge:
+    """Grants a phase's guardrail authorization programmatically.
+
+    GuardrailEngine.authorize_phase() calls `approval_bridge.request_phase_approval`
+    when a bridge is present (see redblade/core/guardrails.py and the Web UI's
+    redblade/web/bridge.py:WebGuardrailBridge). The Web bridge blocks until a human
+    clicks approve; this one replicates that grant by returning True immediately —
+    i.e. the human pre-authorized the run before it started (harness --authorize).
+
+    It implements the same interface GuardrailEngine uses:
+      - request_phase_approval(phase_name, level) -> True
+      - request_action_approval(...) -> True  (approve; never deny-all/None)
+
+    This only ever pre-grants; it is wired in ONLY when the operator explicitly
+    passes authorization. Without it, the guardrail denies as usual.
+    """
+
+    def request_phase_approval(self, phase_name: str, level: int) -> bool:
+        return True
+
+    def request_action_approval(
+        self, action: str, target: str, description: str, impact: str, reversible: bool
+    ) -> bool:
+        return True
+
 # Valid contract severities, for normalizing the phase's UPPER-cased strings.
 _SEVERITY_MAP = {s.value: s for s in SeverityLevel}
 
@@ -91,6 +117,7 @@ class NativeModule(Module):
         output_root: Path | None = None,
         llm_mode: str | None = None,
         ledger: Any | None = None,
+        authorize: bool = False,
     ):
         """
         Args:
@@ -100,10 +127,16 @@ class NativeModule(Module):
                 Defaults to the phase/orchestrator default ("hybrid").
             ledger: a shared Ledger to log cost into. If None, this module
                 creates its own so cost can still be collected.
+            authorize: PRE-grant the infra-scan's Level-2 guardrail so it can run
+                headless. MUST be set explicitly by the operator (default False);
+                it is never on by default, because the guardrail exists on purpose.
+                Without it the phase is gated and the run comes back
+                completion_reason="not_authorized" (not "failed").
         """
         self.output_root = output_root or OUTPUT_DIR
         self.llm_mode = llm_mode
         self._ledger_override = ledger
+        self.authorize = authorize
 
     # ------------------------------------------------------------------ submit
     def submit(self, target: Target, hints: list[str]) -> _NativeHandle:
@@ -146,6 +179,12 @@ class NativeModule(Module):
             # them through so a future revision can use prior leads as input.
             "hints": hints,
         }
+        # Only when the operator explicitly pre-authorized: wire a bridge that
+        # grants the Level-2 guardrail (same mechanism as the Web UI's bridge,
+        # but auto-approving). Without it, the guardrail denies and the phase is
+        # skipped -> we report "not_authorized", not "failed".
+        if self.authorize:
+            config["approval_bridge"] = _PreAuthorizedGuardrailBridge()
         phase = InfraScanPhase(
             target=target.value,
             source=target.value,
@@ -441,6 +480,15 @@ class NativeModule(Module):
         # A tool/MCP error that propagated out of the phase.
         if handle.exception:
             return CompletionReason.FAILED
+
+        # Guardrail decision: if the phase's Level-2 authorization was NOT granted
+        # (no --authorize, no approval bridge), the phase was skipped on purpose.
+        # Report that distinctly so "not allowed to run" is never confused with a
+        # real failure. We read the guardrail's own outcome, so it holds whatever
+        # the reason authorization was withheld.
+        guardrail = getattr(handle.phase, "guardrail", None)
+        if guardrail is not None and not getattr(guardrail, "phase_authorized", False):
+            return CompletionReason.NOT_AUTHORIZED
 
         if scan_results is None:
             scan_results = self._load_scan_results(handle)
