@@ -66,13 +66,17 @@ class LLMClient:
         self.output_dir = output_dir
         self.prompt_export_dir = (output_dir / "prompts") if output_dir else None
         self.phase_config = phase_config or {}
-        self.model = model or LLM_MODEL
+        # Model can arrive 3 ways, in priority order: explicit arg, phase_config
+        # (carried from the Web UI selection), then the .env default.
+        _pc_model = self.phase_config.get("model", "")
+        _pc_model_local = self.phase_config.get("model_local", "")
+        self.model = model or _pc_model or LLM_MODEL
         self.model_strong = model_strong or LLM_MODEL_STRONG
         # Read the API key live (not the import-time frozen config constant) so a
         # key set, changed, or removed after import — tests, a late .env — is seen.
         self.api_key = os.getenv("ANTHROPIC_API_KEY", "")
         self.local_url = LOCAL_MODEL_URL
-        self.local_model = LOCAL_MODEL_NAME
+        self.local_model = _pc_model_local or LOCAL_MODEL_NAME
         self.llm_bridge = llm_bridge
         # Optional ledger for API cost/token accounting (see redblade.core.ledger).
         self.ledger = ledger

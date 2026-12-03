@@ -158,6 +158,10 @@ document.getElementById("btnRun").addEventListener("click", async () => {
       endpoints: document.getElementById("fEndpoints").value.trim(),
       phases: selectedPhases(),
       llm_mode: currentLlmMode(),
+      model: document.getElementById("fModel").value,
+      model_local: document.getElementById("fModelLocal").value === "custom"
+        ? document.getElementById("fModelLocalCustom").value.trim()
+        : document.getElementById("fModelLocal").value,
       bounty: document.getElementById("fBounty").checked,
       autofix: document.getElementById("fAutofix").checked,
       accepted_risks: document.getElementById("fAcceptedRisks").value.trim(),
@@ -446,7 +450,17 @@ async function loadReportFiles(target) {
   const data = await res.json();
   const select = document.getElementById("reportFileSelect");
   select.dataset.target = target;
-  select.innerHTML = Object.keys(data.reports || {}).map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("");
+  // Show the consolidated report first (12-full-assessment.md), then the rest
+  // in natural phase order, so the executive summary is what opens by default.
+  const files = Object.keys(data.reports || {}).sort((a, b) => {
+    const fa = a.includes("full-assessment") ? "00" : a;
+    const fb = b.includes("full-assessment") ? "00" : b;
+    return fa.localeCompare(fb);
+  });
+  select.innerHTML = files.map((f) => {
+    const label = f.includes("full-assessment") ? `\u2b50 ${f} (consolidated)` : f;
+    return `<option value="${escapeHtml(f)}">${escapeHtml(label)}</option>`;
+  }).join("");
   renderSelectedReport();
 }
 

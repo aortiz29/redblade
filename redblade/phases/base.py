@@ -84,6 +84,8 @@ class BasePhase(ABC):
             "dual_use": self.dual_use,
             "guardrail_level": self.config.get("guardrail_level", 1),
             "phase_name": self.name,
+            "model": self.config.get("model", ""),
+            "model_local": self.config.get("model_local", ""),
         }
 
     @abstractmethod

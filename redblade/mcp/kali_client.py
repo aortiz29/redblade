@@ -23,19 +23,37 @@ class KaliMCPClient:
 
     # Maps common LLM-proposed short names to the MCP server's canonical tool names.
     TOOL_ALIASES = {
+        # Recon / scanning
         "nmap": "nmap_scan",
         "nuclei": "nuclei_scan",
         "openvas": "openvas_scan",
-        "bloodhound": "bloodhound_collect",
-        "metasploit": "metasploit_run",
-        "msf": "metasploit_run",
+        "whatweb": "whatweb_scan",
+        # Enumeración
+        "smbclient": "smbclient_run",
+        "smb": "smbclient_run",
+        "enum4linux": "enum4linux_run",
+        "enum4linux-ng": "enum4linux_run",
+        "gobuster": "gobuster_run",
+        "ffuf": "ffuf_run",
+        "nikto": "nikto_scan",
+        # Web exploitation
+        "curl": "curl_run",
+        "wget": "wget_run",
         "sqlmap": "sqlmap_run",
+        "wpscan": "wpscan_run",
+        # Credenciales
+        "hydra": "hydra_run",
+        "john": "john_run",
+        "john the ripper": "john_run",
+        # AD / lateral
+        "bloodhound": "bloodhound_collect",
         "crackmapexec": "crackmapexec_run",
         "cme": "crackmapexec_run",
         "impacket": "impacket_run",
-        "gobuster": "gobuster_run",
-        "nikto": "nikto_scan",
         "certipy": "certipy_run",
+        # Exploit framework
+        "metasploit": "metasploit_run",
+        "msf": "metasploit_run",
     }
 
     def __init__(self, output_dir: Path | None = None):

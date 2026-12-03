@@ -160,6 +160,8 @@ async def start_scan(request: Request):
         "phases": phases,
         "target_url": data.get("target_url", ""),
         "llm_mode": data.get("llm_mode", "hybrid"),
+        "model": data.get("model", ""),
+        "model_local": data.get("model_local", ""),
         "interactive": False,  # web UI always routes through the bridges
         "accepted_risks": data.get("accepted_risks", ""),
         "bounty_mode": bool(data.get("bounty", False)),

@@ -24,6 +24,8 @@ class PipelineOrchestrator:
         output_dir: Path | None = None,
         target_url: str = "",
         llm_mode: str = "hybrid",
+        model: str = "",
+        model_local: str = "",
         interactive: bool = True,
         accepted_risks: str = "",
         bounty_mode: bool = False,
@@ -39,6 +41,8 @@ class PipelineOrchestrator:
         self.source = source
         self.target_url = target_url
         self.llm_mode = llm_mode
+        self.model = model
+        self.model_local = model_local
         self.interactive = interactive
         self.accepted_risks = accepted_risks
         self.bounty_mode = bounty_mode
@@ -106,6 +110,8 @@ class PipelineOrchestrator:
                 config={
                     "target_url": self.target_url,
                     "llm_mode": self.llm_mode,
+                    "model": self.model,
+                    "model_local": self.model_local,
                     "guardrail_level": phase_config.get("guardrail_level", 1),
                     "interactive": self.interactive,
                     "accepted_risks": self.accepted_risks,
@@ -150,6 +156,16 @@ class PipelineOrchestrator:
                 f"{cost['total_tokens_in']}+{cost['total_tokens_out']} tokens)[/dim]"
             )
             ledger.close()
+
+        # Consolidated report: assemble 12-full-assessment.md from all phase
+        # outputs. Best-effort — the scan already succeeded, so a report failure
+        # must not break the run.
+        try:
+            from redblade.report.generator import generate_full_report
+            report_path = generate_full_report(self.output_dir)
+            console.print(f"[green]  ✓ Consolidated report → {report_path}[/green]")
+        except Exception as e:
+            console.print(f"[yellow]  ⚠ Could not generate consolidated report: {e}[/yellow]")
 
         # Write metadata.json
         self._write_metadata(start_time, end_time)

@@ -76,3 +76,4 @@ redblade serve --port 8081REDBLADE-*.md
 
 # macOS
 .DS_Store
+.envbk

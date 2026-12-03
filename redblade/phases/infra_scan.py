@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 from rich.console import Console
 
@@ -28,6 +29,16 @@ class InfraScanPhase(BasePhase):
         if not target:
             console.print("[yellow]No target configured for infra-scan phase.[/yellow]")
             return
+
+        # nmap needs a bare host/IP, not a URL. If the target came in as a URL
+        # (URL-Only mode), strip scheme and path so nmap doesn't get
+        # "http://..." (which it can't parse — scans 0 hosts). Nuclei keeps the
+        # original target since it accepts URLs.
+        host_only = target
+        if "://" in host_only:
+            host_only = urlparse(host_only).hostname or host_only
+        elif "/" in host_only:
+            host_only = host_only.split("/", 1)[0]
 
         # Initialize Kali MCP client
         kali = KaliMCPClient(output_dir=self.output_dir)
@@ -56,10 +67,10 @@ class InfraScanPhase(BasePhase):
         result = kali.execute(
             "nmap_scan",
             {
-                "target": target,
+                "target": host_only,
                 "flags": "-sV -sC --top-ports 1000",
             },
-            description=f"Nmap service detection on {target}",
+            description=f"Nmap service detection on {host_only}",
         )
         scan_results["nmap"] = result
 
