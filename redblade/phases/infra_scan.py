@@ -139,6 +139,29 @@ Analyze these infrastructure scan results and identify:
                 console.print("[yellow]  Could not parse findings from LLM response.[/yellow]")
                 console.print(f"[dim]  Response preview: {response[:300]}[/dim]")
 
+        # Structured outputs for the modular orchestrator's lead extraction.
+        # ADDITIVE and opt-in via config["structured_leads"]: the normal pipeline
+        # / Web UI never sets it, so their behavior is unchanged. These are
+        # SEPARATE scan runs (the MCP returns stdout only, so XML/JSONL on stdout
+        # would clobber the human-readable text). They only add new keys to
+        # scan_results — the LLM analysis above already ran on the TEXT nuclei/
+        # nmap output, and the findings path is untouched.
+        # TODO(structured): the MCP caps output at 50KB; very large XML/JSONL may
+        # be truncated. A future tool variant could return files instead.
+        if self.config.get("structured_leads"):
+            console.print("[cyan]  Running Nmap (XML) for structured leads...[/cyan]")
+            scan_results["nmap_xml"] = kali.execute(
+                "nmap_scan",
+                {"target": host_only, "flags": "-sV -sC --top-ports 1000 -oX -"},
+                description=f"Nmap service detection (XML) on {host_only}",
+            )
+            console.print("[cyan]  Running Nuclei (JSONL, info/unknown) for structured leads...[/cyan]")
+            scan_results["nuclei_jsonl"] = kali.execute(
+                "nuclei_scan",
+                {"target": target, "flags": "-severity info,unknown -jsonl"},
+                description=f"Nuclei info/unknown templates (JSONL) on {target}",
+            )
+
         # Save raw JSON
         raw_path = self.output_dir / "09-infra-scan-raw.json"
         raw_path.write_text(
