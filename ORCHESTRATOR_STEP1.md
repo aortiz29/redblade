@@ -120,15 +120,25 @@ contrato con enums como string, e import limpio del `NativeModule` + lógica de
 
 ## 5. TODOs (lo que queda para iterar)
 
-**Reglas de leads v1** (`native.py`, sección `_build_leads` / `_leads_from_*`) — es
-el prototipo del expediente, deliberadamente chico:
-- El mapa de puertos well-known por servicio es mínimo y hardcodeado → debería
-  salir de `nmap-services` o una DB real.
-- El parseo de nmap/nuclei asume el **texto por defecto**; conviene pasar a
-  `-oX`/JSON (nmap) y `-json` (nuclei) para robustez.
-- No hay **dedup** de leads contra findings confirmados (un lead puede repetir un
-  finding real).
-- Los leads no tienen severidad/confianza todavía.
+**Reglas de leads v2** (`native.py`) — leads por AMBIGÜEDAD, sobre output
+ESTRUCTURADO (nmap `-oX`, nuclei `-jsonl`), nunca por mismatch contra tabla.
+Reglas deterministas: 1) servicio no identificado (sin name/unknown/product
+vacío), 2) versión desconocida (product sin version), 3) versión imprecisa
+(rango/wildcard), 4) puerto open|filtered o tcpwrapped, 5) nuclei info/unknown.
+Dedup obligatorio: descarta el lead si ese host+puerto ya es Finding; colapsa el
+mismo product en varios puertos a uno; si una instancia tiene versión pinned,
+suprime las imprecisas. Coverage (puertos cerrados, hits nuclei) va en
+`ModuleResult.coverage`, **no** en `leads[]`.
+
+TODOs que quedan de leads v2:
+- El dedup host+puerto contra findings es heurístico (parsea puertos del texto del
+  finding); un `location` estructurado en Finding lo haría exacto.
+- `coverage.nuclei_template_errors` y `coverage.nuclei_version` quedan en `None`:
+  necesitan que el MCP devuelva **stderr** (hoy devuelve solo stdout).
+- El MCP trunca el output a 50KB; XML/JSONL muy grandes se pueden cortar.
+- Doble corrida de nmap/nuclei (texto para el LLM + estructurado para leads)
+  porque el MCP solo devuelve stdout; se podría unificar si el MCP devolviera
+  archivos.
 
 **Otros:**
 - `Finding.raw_ref` apunta al artifact combinado, no al tool exacto (nuclei vs nmap)

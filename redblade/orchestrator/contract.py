@@ -180,6 +180,11 @@ class ModuleResult:
     cost: dict[str, Any] = field(
         default_factory=lambda: {"usd": None, "tokens": None}
     )
+    # Coverage/telemetry about the run itself — NOT findings and NOT leads.
+    # Things like templates that errored, an outdated tool version, ports probed
+    # but closed. A separate channel on purpose so this signal never pollutes
+    # leads[] (the expediente).
+    coverage: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
