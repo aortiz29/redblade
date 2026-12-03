@@ -120,15 +120,39 @@ contrato con enums como string, e import limpio del `NativeModule` + lógica de
 
 ## 5. TODOs (lo que queda para iterar)
 
-**Reglas de leads v2** (`native.py`) — leads por AMBIGÜEDAD, sobre output
+**Reglas de leads v2.1** (`native.py`) — leads por AMBIGÜEDAD, sobre output
 ESTRUCTURADO (nmap `-oX`, nuclei `-jsonl`), nunca por mismatch contra tabla.
-Reglas deterministas: 1) servicio no identificado (sin name/unknown/product
-vacío), 2) versión desconocida (product sin version), 3) versión imprecisa
-(rango/wildcard), 4) puerto open|filtered o tcpwrapped, 5) nuclei info/unknown.
-Dedup obligatorio: descarta el lead si ese host+puerto ya es Finding; colapsa el
-mismo product en varios puertos a uno; si una instancia tiene versión pinned,
-suprime las imprecisas. Coverage (puertos cerrados, hits nuclei) va en
+
+Dos canales de lead, con filosofías distintas:
+
+- **Ambigüedad de nmap** (`_leads_from_ports`) — ¿se puede *identificar* el
+  servicio? Reglas: 1) servicio no identificado (sin name/unknown/product
+  vacío), 2) versión desconocida (product sin version), 3) versión imprecisa
+  (rango/wildcard), 4) puerto open|filtered o tcpwrapped. Colapsa el mismo
+  product en varios puertos a uno; si una instancia tiene versión pinned,
+  suprime las imprecisas. **NO se dedupean contra findings** (Fix 3): la
+  identificabilidad es un concern ortogonal al vuln — Postfix:25 sin versión
+  sigue siendo lead aunque :25 tenga findings.
+- **Exposición de nuclei** (`_leads_from_nuclei_jsonl`) — un hit se promueve a
+  lead **solo** si el template es de information-disclosure / exposure / archivo
+  expuesto (`_is_exposure_hit`: tag en `{exposure,disclosure,config,backup,files}`
+  o el keyword en el template-id; todo `*-detect` excluido de entrada) (Fix 1).
+  La severidad ya no importa: la corrida `info,unknown` está llena de detección y
+  de higiene de headers/methods que NO son hilos para tirar. Dedup contra
+  findings por **host:puerto canónico** (`_canonical_hostport`: http→:80,
+  https→:443, `:port` explícito se mantiene), pero **se exime la exposición
+  path-specific** (Fix 2): un path real como `/manual/style/build.properties`
+  apunta a un archivo puntual que el finding de puerto puede no cubrir, así que
+  sobrevive aunque :80 tenga findings; solo los hits host/puerto-level se
+  dedupean.
+
+Coverage (puertos cerrados, volumen de hits nuclei) va en
 `ModuleResult.coverage`, **no** en `leads[]`.
+
+Validado contra la corrida real de Symfonos (192.168.100.21): de **6 leads
+(5 ruido)** a **2 leads** reales — `Postfix:25` unknown-version + `build-properties`
+exposure; `apache-detect`/`waf-detect`/`netbios-udp-detect`/`options-method`/
+`http-missing-security-headers` desaparecen.
 
 TODOs que quedan de leads v2:
 - El dedup host+puerto contra findings es heurístico (parsea puertos del texto del

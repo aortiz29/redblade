@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from redblade.config import OUTPUT_DIR
 from redblade.orchestrator.contract import (
@@ -396,7 +397,12 @@ class NativeModule(Module):
         finding_ports = _finding_port_set(findings)
 
         leads: list[Lead] = []
-        leads.extend(self._leads_from_ports(ports, host, finding_ports, raw_ref))
+        # nmap ambiguity leads are an ORTHOGONAL concern (can we identify the
+        # service?), not a vuln claim, so they are NOT deduped against findings
+        # (Fix 3): Postfix:25 unknown-version must survive even though :25 has
+        # findings. nuclei exposure leads ARE deduped against findings by
+        # canonical host:port (Fix 2).
+        leads.extend(self._leads_from_ports(ports, host, raw_ref))
         leads.extend(self._leads_from_nuclei_jsonl(nuclei_jsonl, finding_ports, raw_ref))
         return leads
 
@@ -404,7 +410,6 @@ class NativeModule(Module):
         self,
         ports: list["_PortInfo"],
         fallback_host: str,
-        finding_ports: set[int],
         raw_ref: str,
     ) -> list[Lead]:
         # Which products are pinned (precise version) on at least one open port?
@@ -420,9 +425,6 @@ class NativeModule(Module):
 
         for p in ports:
             host = p.host or fallback_host
-            # Dedup: this port already produced a finding -> not a lead.
-            if p.port in finding_ports:
-                continue
 
             # Rule 4: open|filtered or tcpwrapped -> no real fingerprint.
             if p.state == "open|filtered" or p.name == "tcpwrapped":
@@ -506,29 +508,41 @@ class NativeModule(Module):
     def _leads_from_nuclei_jsonl(
         self, nuclei_jsonl: str, finding_ports: set[int], raw_ref: str
     ) -> list[Lead]:
+        # Fix 1: a nuclei hit becomes a lead ONLY if its template is an
+        # information-disclosure / exposure / exposed-file class (by tag or name).
+        # Severity band is irrelevant — the info/unknown run is full of detection
+        # ('*-detect') and header/method hygiene noise that is NOT a thread to
+        # pull. The real signal at Symfonos was build-properties (an exposed
+        # config file). See `_is_exposure_hit`.
         leads: list[Lead] = []
         seen: set[tuple[str, str]] = set()
         for hit in _parse_nuclei_jsonl(nuclei_jsonl):
-            info = hit.get("info") or {}
-            sev = str(info.get("severity", "")).lower().strip()
-            if sev not in ("info", "unknown"):
-                continue
             tid = str(hit.get("template-id") or hit.get("templateID") or hit.get("template") or "?")
+            if not _is_exposure_hit(tid, hit):
+                continue
             where = str(hit.get("matched-at") or hit.get("matched_at") or hit.get("host") or "")
             key = (tid, where)
             if key in seen:
                 continue
             seen.add(key)
-            # Dedup: skip if the matched port already produced a finding.
-            port = _port_from_locator(where)
-            if port is not None and port in finding_ports:
+            # Fix 2: dedup against findings by CANONICAL host:port (http -> :80,
+            # https -> :443, explicit :port kept). But EXEMPT path-specific
+            # exposures: a real URL path (e.g. /manual/style/build.properties)
+            # points at a specific file the port-level finding may not cover, so
+            # it survives even when that port already has findings. Only bare
+            # host/port-level hits (path "" or "/") are deduped.
+            _hostport, port, path = _canonical_hostport(where)
+            path_specific = path not in ("", "/")
+            if not path_specific and port is not None and port in finding_ports:
                 continue
+            info = hit.get("info") or {}
+            sev = str(info.get("severity", "")).lower().strip() or "info"
             leads.append(Lead(
-                what=f"Nuclei {sev} hit: {tid}",
+                what=f"Nuclei exposure hit: {tid}",
                 where=where,
-                why_flagged="nuclei-info-severity",
+                why_flagged="nuclei-exposure",
                 hints=[
-                    f"Template '{tid}' fired at {sev} severity — informational, may chain later.",
+                    f"Template '{tid}' flags exposed info/files ({sev}) — fetch it and confirm what it leaks.",
                 ],
                 source_module=self.spec.name,
                 raw_ref=raw_ref,
@@ -730,16 +744,75 @@ def _finding_port_set(findings: list[Finding]) -> set[int]:
     return ports
 
 
-def _port_from_locator(locator: str) -> int | None:
-    """Extract a port from a nuclei matched-at value (e.g. http://host:8080/x)."""
-    if not locator:
-        return None
-    m = re.search(r":(\d{1,5})(?:/|$)", locator)
+# Template classes worth promoting to a lead: something EXPOSED / DISCLOSED, not
+# merely detected. Matched against info.tags and (as a fallback) the template-id.
+# A '*-detect' template is never a lead even if a tag coincidentally matches.
+_NUCLEI_EXPOSURE_KEYWORDS = {"exposure", "disclosure", "config", "backup", "files"}
+
+
+def _is_exposure_hit(tid: str, hit: dict[str, Any]) -> bool:
+    """True only for information-disclosure / exposure / exposed-file templates.
+    Detection templates ('*-detect', tech/discovery) and header/method hygiene
+    (missing-security-headers, options-method, waf-detect, apache-detect,
+    netbios-udp-detect at Symfonos) are coverage, not a thread to pull."""
+    tid_l = (tid or "").lower()
+    # Any detection template is excluded outright, whatever its tags say.
+    if "-detect" in tid_l or tid_l.endswith("detect"):
+        return False
+
+    info = hit.get("info") or {}
+    tags_raw = info.get("tags")
+    if isinstance(tags_raw, str):
+        tags = {t.strip().lower() for t in tags_raw.split(",") if t.strip()}
+    elif isinstance(tags_raw, (list, tuple)):
+        tags = {str(t).strip().lower() for t in tags_raw}
+    else:
+        tags = set()
+
+    # Primary signal: an exposure/disclosure/config/backup/files tag
+    # (build-properties carries 'exposure','config','files').
+    if tags & _NUCLEI_EXPOSURE_KEYWORDS:
+        return True
+    # Fallback: the keyword appears in the template-id itself (e.g. a
+    # "*-config"/"*-backup"/"git-config" template that lacks a clean tag).
+    return any(kw in tid_l for kw in _NUCLEI_EXPOSURE_KEYWORDS)
+
+
+def _canonical_hostport(where: str) -> tuple[str, int | None, str]:
+    """Canonicalize a nuclei `where` to (host:port, port, path) for finding dedup.
+
+    http -> :80, https -> :443, an explicit :port is kept; a bare host yields
+    port=None. `path` is returned verbatim so callers can exempt path-specific
+    exposures (a real URL path is not just a host-level hit)."""
+    if not where:
+        return ("", None, "")
+    raw = where.strip()
+    if "://" in raw:
+        parsed = urlparse(raw)
+        host = parsed.hostname or ""
+        path = parsed.path or ""
+        if parsed.port:
+            port = parsed.port
+        elif parsed.scheme == "https":
+            port = 443
+        elif parsed.scheme == "http":
+            port = 80
+        else:
+            port = None
+        hostport = f"{host}:{port}" if port is not None else host
+        return (hostport, port, path)
+
+    # No scheme: "host:port", "host:port/path", or a bare host.
+    hostpart = raw
+    path = ""
+    if "/" in raw:
+        hostpart, rest = raw.split("/", 1)
+        path = "/" + rest
+    m = re.search(r":(\d{1,5})$", hostpart)
     if m:
         try:
-            p = int(m.group(1))
-            if 1 <= p <= 65535:
-                return p
+            port = int(m.group(1))
         except ValueError:
-            return None
-    return None
+            port = None
+        return (hostpart, port, path)
+    return (hostpart, None, path)
