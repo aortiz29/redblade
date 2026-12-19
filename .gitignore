@@ -77,3 +77,9 @@ redblade serve --port 8081REDBLADE-*.md
 # macOS
 .DS_Store
 .envbk
+
+# Python compiled
+*.pyc
+
+# Local harness output (not for the repo)
+result.json
