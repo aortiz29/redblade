@@ -1,0 +1,11 @@
+[
+  {"title": "CVE-2023-48795 (Terrapin) — SSH prefix truncation attack on OpenSSH 7.4p1", "severity": "MEDIUM", "location": "192.168.100.21:22/tcp", "description": "", "evidence": ""},
+  {"title": "OpenSSH 7.4p1 — End-of-Life version with accumulated CVE exposure", "severity": "HIGH", "location": "192.168.100.21:22/tcp", "description": "", "evidence": ""},
+  {"title": "SMB message signing disabled — relay attack prerequisite present", "severity": "HIGH", "location": "192.168.100.21:445/tcp", "description": "", "evidence": ""},
+  {"title": "SMB anonymous (guest) access permitted — unauthenticated share enumeration", "severity": "HIGH", "location": "192.168.100.21:445/tcp", "description": "", "evidence": ""},
+  {"title": "Apache httpd 2.4.25 — End-of-Life version with multiple known CVEs", "severity": "HIGH", "location": "192.168.100.21:80/tcp", "description": "", "evidence": ""},
+  {"title": "SMTP VRFY command enabled — unauthenticated username enumeration", "severity": "MEDIUM", "location": "192.168.100.21:25/tcp", "description": "", "evidence": ""},
+  {"title": "SMTP service exposed with expired TLS certificate", "severity": "LOW", "location": "192.168.100.21:25/tcp", "description": "", "evidence": ""},
+  {"title": "Attack path: Anonymous SMB enumeration \u2192 credential discovery \u2192 SSH login", "severity": "HIGH", "location": "192.168.100.21:445/tcp, 192.168.100.21:22/tcp", "description": "", "evidence": ""},
+  {"title": "Attack path: LLMNR/NBT-NS poisoning \u2192 NTLM relay to SMB (signing not required)", "severity": "HIGH", "location": "192.168.100.21:445/tcp, 192.168.100.21:139/tcp", "description": "", "evidence": ""}
+]

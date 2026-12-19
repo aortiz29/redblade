@@ -205,3 +205,9 @@ class ModuleSpec:
     cost_control: CostControl = CostControl.NONE
     leads_source: LeadsSource = LeadsSource.NONE
     requires_approval: bool = False
+    # Mirrors BasePhase.dual_use 1:1 (derived straight from the phase's flag).
+    # A declaration only — nobody branches on it to run a module today; it is
+    # here for the downstream scope/legal gate, the UI and the report to read.
+    # NOT a cost signal: a dual-use phase does NOT imply a usd_cap (infra-scan
+    # has no real cap), so cost_control stays independent of this.
+    dual_use: bool = False
